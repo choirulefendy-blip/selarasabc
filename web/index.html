@@ -2475,6 +2475,7 @@ var STATE = {
   employeeFilterProperty:'',
   employeeFilterRole:'',
   employeeFilterStatus:'',
+  employeeFilterType:'',
   employeeQuery:'',
   hodAttFilterDept:'',
   hodAttFilterProp:'',
@@ -4149,6 +4150,11 @@ function render(){
     afterRender();
     return;
   }
+  if(forceUpdateBlocked()){
+    app.innerHTML = renderForceUpdate();
+    afterRender();
+    return;
+  }
   var rkRoute = recruitPublicRoute();
   if(rkRoute){
     app.innerHTML = renderRecruitPublic(rkRoute);
@@ -5492,12 +5498,14 @@ function renderEmployees(){
   var filterProp = STATE.employeeFilterProperty;
   var filterRole = STATE.employeeFilterRole || '';
   var filterStatus = STATE.employeeFilterStatus || '';
+  var filterType = STATE.employeeFilterType || '';
   var empQuery = String(STATE.employeeQuery || '').trim().toLowerCase();
   var filtered = DB.employees.filter(function(e){
     if(empQuery){
-      var hay = [e.name, e.username, e.empCode, e.position, e.department, (e.properties||[]).join(' ')].join(' ').toLowerCase();
+      var hay = [e.name, e.username, e.empCode, e.position, e.department, (e.empType||'Tetap'), (e.properties||[]).join(' ')].join(' ').toLowerCase();
       if(hay.indexOf(empQuery)===-1) return false;
     }
+    if(filterType && (e.empType||'Tetap') !== filterType) return false;
     if(filterDept && e.department !== filterDept) return false;
     if(filterProp && (!e.properties || e.properties.indexOf(filterProp)===-1)) return false;
     if(filterRole==='hod' && !isHOD(e.id)) return false;
@@ -5517,6 +5525,7 @@ function renderEmployees(){
       '<td style="font-size:12px;font-family:monospace;">'+escapeHtml(e.empCode||'-')+'</td>'+
       '<td>'+escapeHtml(e.position)+'</td>'+
       '<td>'+escapeHtml(e.department)+'</td>'+
+      '<td>'+empTypeBadgeHtml(e)+'</td>'+
       '<td style="font-size:12.5px;">'+propsTxt+'</td>'+
       '<td class="num">'+rupiah(e.baseSalary)+'</td>'+
       '<td>'+(e.active ? '<span class="badge badge-success">Aktif</span>' : '<span class="badge badge-neutral">Nonaktif</span>')+'</td>'+
@@ -5546,8 +5555,9 @@ function renderEmployees(){
     '<option value="" '+(filterStatus===''?'selected':'')+'>Semua Status</option>'+
     '<option value="active" '+(filterStatus==='active'?'selected':'')+'>Aktif</option>'+
     '<option value="inactive" '+(filterStatus==='inactive'?'selected':'')+'>Nonaktif</option>';
+  var typeOptionsFilter = '<option value="">Semua Tipe</option>'+EMP_TYPES.map(function(t){ return '<option value="'+t+'"'+(filterType===t?' selected':'')+'>'+empTypeOptLabel(t)+'</option>'; }).join('');
 
-  var anyFilter = filterDept||filterProp||filterRole||filterStatus||empQuery;
+  var anyFilter = filterDept||filterProp||filterRole||filterStatus||filterType||empQuery;
 
   return ''+
   '<div class="toolbar"><div class="toolbar-left" style="flex-wrap:wrap;">'+
@@ -5555,6 +5565,7 @@ function renderEmployees(){
     '<span class="muted">'+filtered.length+' dari '+DB.employees.length+' karyawan'+(anyFilter?' (terfilter)':'')+'</span>'+
     '<select id="employeeFilterRole" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+roleOptionsFilter+'</select>'+
     '<select id="employeeFilterStatus" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+statusOptionsFilter+'</select>'+
+    '<select id="employeeFilterType" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+typeOptionsFilter+'</select>'+
     '<select id="employeeFilterDept" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+deptOptionsFilter+'</select>'+
     '<select id="employeeFilterProperty" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+propOptionsFilter+'</select>'+
     (anyFilter ? '<button class="btn btn-ghost btn-sm" data-action="clear-employee-filters">Reset Filter</button>' : '')+
@@ -5566,17 +5577,22 @@ function renderEmployees(){
     '<button class="btn btn-ghost btn-sm" data-action="add-property">+ Tambah Properti Baru</button>'+
   '</div></div>'+
   '<div class="card"><div class="table-wrap"><table>'+
-    '<thead><tr><th>Nama</th><th>ID Karyawan</th><th>Jabatan</th><th>Departemen</th><th>Properti</th><th class="num">Gaji Pokok</th><th>Status</th><th>Aksi</th></tr></thead>'+
-    '<tbody>'+(rows || '<tr><td colspan="8" class="empty-state">Tidak ada karyawan yang cocok dengan filter.</td></tr>')+'</tbody>'+
+    '<thead><tr><th>Nama</th><th>ID Karyawan</th><th>Jabatan</th><th>Departemen</th><th>Tipe</th><th>Properti</th><th class="num">Gaji Pokok</th><th>Status</th><th>Aksi</th></tr></thead>'+
+    '<tbody>'+(rows || '<tr><td colspan="9" class="empty-state">Tidak ada karyawan yang cocok dengan filter.</td></tr>')+'</tbody>'+
   '</table></div></div>';
 }
 
+var EMP_TYPES = ['Tetap','Kontrak','Harian','Freelance','Magang'];
+function empTypeOptLabel(t){ return t==='Harian' ? 'Harian (Daily Worker)' : t; }
+function empTypeBadgeHtml(e){ var t = (e&&e.empType)||'Tetap'; var cls = t==='Tetap'?'badge-neutral':(t==='Kontrak'?'badge-info':'badge-warning'); return '<span class="badge '+cls+'">'+escapeHtml(t)+'</span>'; }
 function employeeModalHtml(emp){
   var e = emp || {name:'',position:'',department:getDepartments()[0],properties:[],joinDate:todayISO(),dateOfBirth:'',gender:'Laki-laki',baseSalary:0,mealAllowance:0,transportAllowance:0,address:'',phone:'',email:'',username:'',password:'',active:true,bpjsKesehatanActive:true,bpjsKetenagakerjaanActive:true};
   var props = e.properties || [];
   var deptOptions = getDepartments().map(function(d){
     return '<option value="'+d+'" '+(e.department===d?'selected':'')+'>'+d+'</option>';
   }).join('');
+  var curType = e.empType || 'Tetap';
+  var empTypeOptions = EMP_TYPES.map(function(t){ return '<option value="'+t+'"'+(curType===t?' selected':'')+'>'+empTypeOptLabel(t)+'</option>'; }).join('');
   var genderOptions = ['Laki-laki','Perempuan'].map(function(g){
     return '<option value="'+g+'" '+(e.gender===g?'selected':'')+'>'+g+'</option>';
   }).join('');
@@ -5595,6 +5611,7 @@ function employeeModalHtml(emp){
         '<div class="form-group"><label>Departemen</label><select id="f_department">'+deptOptions+'</select></div>'+
         '<div class="form-group"><label>Tanggal Bergabung</label><input type="date" id="f_joinDate" value="'+escapeHtml(e.joinDate)+'"></div>'+
       '</div>'+
+      '<div class="form-group"><label>Tipe Karyawan</label><select id="f_empType">'+empTypeOptions+'</select></div>'+
       '<div class="form-row">'+
         '<div class="form-group"><label>Tanggal Lahir</label><input type="date" id="f_dateOfBirth" value="'+escapeHtml(e.dateOfBirth||'')+'"></div>'+
         '<div class="form-group"><label>Jenis Kelamin</label><select id="f_gender">'+genderOptions+'</select></div>'+
@@ -5706,6 +5723,7 @@ function employeeProfileModalHtml(emp){
         row('Lama Bekerja', tenureText(emp.joinDate))+
         row('Tanggal Bergabung', formatDateID(emp.joinDate))+
         row('Properti', escapeHtml(propsTxt))+
+        row('Tipe Karyawan', escapeHtml(emp.empType||'Tetap'))+
         row('Jenis Kelamin', escapeHtml(emp.gender||'-'))+
         row('Tanggal Lahir', formatDateID(emp.dateOfBirth)+(age!=null?' ('+age+' tahun)':''))+
         row('Nomor Telepon', escapeHtml(emp.phone||'-'))+
@@ -6914,6 +6932,12 @@ function renderSettingsPage(){
     '<div class="checkbox-row"><input type="checkbox" id="s_attVerify"'+(attVerifyOn()?' checked':'')+'><label for="s_attVerify">Wajib verifikasi identitas saat absen (sidik jari / Face ID, atau kode email)</label></div>'+
     '<div class="checkbox-row"><input type="checkbox" id="s_approveVerify"'+(approvalVerifyOn()?' checked':'')+'><label for="s_approveVerify">Wajib verifikasi identitas sebelum menyetujui/menolak pengajuan</label></div>'+
     '<div class="checkbox-row"><input type="checkbox" id="s_deviceLimit"'+(deviceLimitOn()?' checked':'')+'><label for="s_deviceLimit">Batasi perangkat karyawan (maks 1 HP + 1 PC/browser; perangkat baru perlu persetujuan HR)</label></div>'+
+    '<div class="checkbox-row"><input type="checkbox" id="s_forceUpdate"'+(forceUpdateOn()?' checked':'')+'><label for="s_forceUpdate">Wajibkan karyawan memperbarui aplikasi Android (blokir versi lama)</label></div>'+
+    '<div class="form-row">'+
+      '<div class="form-group"><label>Versi minimum wajib (opsional)</label><input id="s_minAppVersion" value="'+escapeHtml(s.minAppVersion||'')+'" placeholder="kosong = ikuti versi terbaru"></div>'+
+      '<div class="form-group"><label>Link unduh APK terbaru</label><input id="s_apkUrl" value="'+escapeHtml(s.apkUrl||APK_DOWNLOAD_URL)+'"></div>'+
+    '</div>'+
+    '<div class="muted" style="font-size:11.5px;margin:-2px 0 10px;">Hanya berlaku di aplikasi Android (APK), bukan browser. Versi aplikasi yang kamu buka sekarang: '+escapeHtml(appVersionLabel())+'.</div>'+
     '<button class="btn btn-primary" data-action="save-payroll-settings">Simpan Aturan</button>'+
   '</div>'+
   '<div class="card">'+
@@ -10942,6 +10966,7 @@ function checkAppUpdate(force){
     var cur = APP_BUILD.toLowerCase();
     if(cur.indexOf(info.sha)===0 || info.sha.indexOf(cur)===0) { STATE.updateInfo = null; showUpdateBanner(); return false; }
     STATE.updateInfo = info; showUpdateBanner();
+    if(forceUpdateBlocked()) render();
     var seen = ''; try{ seen = localStorage.getItem('abcUpdSeen')||''; }catch(e){}
     if(seen !== info.sha){
       try{ localStorage.setItem('abcUpdSeen', info.sha); }catch(e){}
@@ -10952,6 +10977,37 @@ function checkAppUpdate(force){
   }).catch(function(){ return false; });
 }
 
+/* ---------- Gerbang wajib perbarui APK (Android) ---------- */
+function appVerCmp(a, b){
+  var pa = String(a||'').split('.'), pb = String(b||'').split('.'), n = Math.max(pa.length, pb.length);
+  for(var i=0;i<n;i++){ var x = parseInt(pa[i]||'0',10)||0, y = parseInt(pb[i]||'0',10)||0; if(x<y) return -1; if(x>y) return 1; }
+  return 0;
+}
+function forceUpdateOn(){ return !!(DB && DB.settings && DB.settings.forceUpdate); }
+function requiredMinAppVersion(){ return (DB && DB.settings && DB.settings.minAppVersion) ? String(DB.settings.minAppVersion).trim() : ''; }
+function forceUpdateApkUrl(){ return (DB && DB.settings && DB.settings.apkUrl && String(DB.settings.apkUrl).trim()) ? String(DB.settings.apkUrl).trim() : ((STATE.updateInfo && STATE.updateInfo.url) || APK_DOWNLOAD_URL); }
+function forceUpdateBlocked(){
+  if(!isNativeApp() || !APP_VERSION || APP_VERSION==='dev') return false;
+  if(!forceUpdateOn()) return false;
+  var min = requiredMinAppVersion();
+  if(min) return appVerCmp(APP_VERSION, min) < 0;
+  return !!(STATE.updateInfo && STATE.updateInfo.sha);
+}
+function renderForceUpdate(){
+  var url = forceUpdateApkUrl();
+  var min = requiredMinAppVersion();
+  var latest = (STATE.updateInfo && STATE.updateInfo.version) ? STATE.updateInfo.version : '';
+  return '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--surface-container-low,#eef4fa);">'+
+    '<div class="card" style="max-width:420px;width:100%;text-align:center;padding:30px 24px;">'+
+      '<div style="font-size:48px;line-height:1;margin-bottom:12px;">&#11014;&#65039;</div>'+
+      '<h2 style="margin:0 0 10px;">Wajib Perbarui Aplikasi</h2>'+
+      '<p class="muted" style="margin:0 0 6px;line-height:1.5;">Aplikasi kamu (v'+escapeHtml(APP_VERSION)+') sudah tidak didukung. Perbarui ke versi terbaru'+(latest?' (v'+escapeHtml(latest)+')':'')+' untuk melanjutkan.</p>'+
+      (min?'<p class="muted" style="font-size:12px;margin:0 0 16px;">Versi minimum yang diizinkan: v'+escapeHtml(min)+'</p>':'<div style="height:10px;"></div>')+
+      '<button class="btn btn-primary" data-action="force-update-download" style="width:100%;padding:13px;font-weight:700;">Unduh APK Terbaru</button>'+
+      '<p class="muted" style="font-size:11.5px;margin:16px 0 0;line-height:1.5;">Setelah terunduh, buka file APK lalu pilih <b>Perbarui / Pasang</b>. Data kamu tetap aman.</p>'+
+    '</div>'+
+  '</div>';
+}
 function nativeLocalNotif(){
   try{ return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LocalNotifications) || null; }catch(e){ return null; }
 }
@@ -16663,6 +16719,10 @@ document.addEventListener('click', function(e){
     setDarkMode(th==='dark');
   } else if(action==='app-update-download'){
     if(STATE.updateInfo){ try{ window.open(STATE.updateInfo.url, '_blank'); }catch(e){ window.location.href = STATE.updateInfo.url; } toast('Mengunduh... setelah selesai, buka file APK lalu pilih Perbarui/Pasang.'); }
+  } else if(action==='force-update-download'){
+    var fuUrl = forceUpdateApkUrl();
+    try{ window.open(fuUrl, '_system'); }catch(e){ try{ window.open(fuUrl, '_blank'); }catch(e2){ window.location.href = fuUrl; } }
+    toast('Mengunduh APK... setelah selesai, buka file lalu pilih Perbarui/Pasang.');
   } else if(action==='app-update-dismiss'){
     STATE.updateDismissed = true; showUpdateBanner();
   } else if(action==='toggle-money'){
@@ -17165,6 +17225,7 @@ document.addEventListener('click', function(e){
     STATE.employeeFilterProperty = '';
     STATE.employeeFilterRole = '';
     STATE.employeeFilterStatus = '';
+    STATE.employeeFilterType = '';
     STATE.employeeQuery = '';
     render();
   } else if(action==='add-department'){
@@ -17207,6 +17268,7 @@ document.addEventListener('click', function(e){
       name:name,
       position:document.getElementById('f_position').value.trim(),
       department:document.getElementById('f_department').value,
+      empType:(document.getElementById('f_empType') ? document.getElementById('f_empType').value : (id&&getEmployee(id)&&getEmployee(id).empType) || 'Tetap'),
       properties:selectedProps,
       joinDate:document.getElementById('f_joinDate').value,
       dateOfBirth:document.getElementById('f_dateOfBirth').value,
@@ -18558,6 +18620,9 @@ document.addEventListener('click', function(e){
     if(document.getElementById('s_attVerify')) DB.settings.attVerify = document.getElementById('s_attVerify').checked;
     if(document.getElementById('s_approveVerify')) DB.settings.approveVerify = document.getElementById('s_approveVerify').checked;
     if(document.getElementById('s_deviceLimit')) DB.settings.deviceLimit = document.getElementById('s_deviceLimit').checked;
+    if(document.getElementById('s_forceUpdate')) DB.settings.forceUpdate = document.getElementById('s_forceUpdate').checked;
+    if(document.getElementById('s_minAppVersion')) DB.settings.minAppVersion = document.getElementById('s_minAppVersion').value.trim();
+    if(document.getElementById('s_apkUrl')) DB.settings.apkUrl = document.getElementById('s_apkUrl').value.trim();
     var sfEls = document.querySelectorAll('.s_flex');
     if(sfEls.length){ DB.settings.flexDepts = Array.prototype.filter.call(sfEls, function(x){ return x.checked; }).map(function(x){ return x.value; }); }
     logActivity('Mengubah aturan BPJS/potongan telat.');
@@ -18855,6 +18920,11 @@ document.addEventListener('change', function(e){
   }
   if(t.id === 'employeeFilterStatus'){
     STATE.employeeFilterStatus = t.value;
+    render();
+    return;
+  }
+  if(t.id === 'employeeFilterType'){
+    STATE.employeeFilterType = t.value;
     render();
     return;
   }
