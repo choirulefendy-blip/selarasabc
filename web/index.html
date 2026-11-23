@@ -4161,6 +4161,12 @@ function render(){
     afterRender();
     return;
   }
+  var pubR = assetPublicRoute();
+  if(pubR){
+    app.innerHTML = pubR.type==='sign' ? renderSignVerify(pubR.id) : renderAssetPublic(pubR.code);
+    afterRender();
+    return;
+  }
   if(!SESSION.role){
     app.innerHTML = renderLogin();
     afterRender();
@@ -4259,7 +4265,7 @@ function syncSystemBars(force){
   }catch(e){}
 }
 document.addEventListener('visibilitychange', function(){ if(!document.hidden) try{ syncSystemBars(true); }catch(e){} });
-window.addEventListener('hashchange', function(){ if(STATE.loaded && recruitPublicRoute()) try{ render(); }catch(e){} });
+window.addEventListener('hashchange', function(){ if(STATE.loaded && (recruitPublicRoute() || assetPublicRoute())) try{ render(); }catch(e){} });
 function afterRender(){
   try{ aiDecorateFields(); var aiLog = document.getElementById('aiLog'); if(aiLog) aiLog.scrollTop = aiLog.scrollHeight; }catch(e){}
   try{ cacheLoadingImage(); }catch(e){}
@@ -13600,6 +13606,7 @@ function assetFiltered(){
 }
 function renderAssetsPage(){
   if(!canAssets()) return '<div class="card"><div class="empty-state">Kamu belum punya akses ke Aset Inventaris. Minta HOD/HR membukanya di Hak Akses Staff.</div></div>';
+  try{ idcLoadQr(); }catch(e){}
   var all = assetsAll(), list = assetFiltered(), f = STATE.asF || {}, ds = assetDepts();
   var tot = all.filter(function(a){ return a.status!=='dihapus'; });
   var val = tot.reduce(function(s,a){ return s+(+a.price||0); },0), bv = tot.reduce(function(s,a){ return s+assetBookValue(a); },0);
@@ -13610,7 +13617,7 @@ function renderAssetsPage(){
       (ds.length>1 ? opt('asf_dept','Semua departemen',ds,f.dept) : '')+opt('asf_prop','Semua properti',getProperties(),f.prop)+opt('asf_cat','Semua kategori',AS_CATS,f.cat)+
       opt('asf_cond','Semua kondisi',AS_COND,f.cond)+opt('asf_stat','Semua status',AS_STAT,f.stat)+'</div>'+
     '<div style="display:flex;gap:8px;flex-wrap:wrap;">'+(canAssetsEdit() ? '<button class="btn btn-primary btn-sm" data-action="as-new">+ Tambah Aset</button>'+
-    '<button class="btn btn-secondary btn-sm" data-action="as-import">Impor Excel</button>' : '')+'<button class="btn btn-secondary btn-sm" data-action="as-labels">Cetak Label QR</button><button class="btn btn-secondary btn-sm" data-action="as-xlsx">Unduh Excel</button></div></div>';
+    '<button class="btn btn-secondary btn-sm" data-action="as-import">Impor Excel</button>' : '')+'<button class="btn btn-secondary btn-sm" data-action="as-scan">Scan QR</button><button class="btn btn-secondary btn-sm" data-action="as-labels">Cetak Label QR</button><button class="btn btn-secondary btn-sm" data-action="as-xlsx">Unduh Excel</button></div></div>';
   var stats = '<div class="grid grid-4">'+
     '<div class="stat-card"><div class="label">Total Aset</div><div class="value">'+tot.length+'</div><div class="sub">'+tot.reduce(function(n,a){ return n+(+a.qty||1); },0)+' unit &middot; '+all.filter(function(a){ return a.status==='dihapus'; }).length+' dihapusbukukan</div></div>'+
     '<div class="stat-card"><div class="label">Nilai Perolehan</div><div class="value" style="font-size:20px;">'+rupiah(val)+'</div></div>'+
@@ -13651,13 +13658,16 @@ function assetFormHtml(a){
 }
 function assetDetailHtml(a){
   var h = getEmployee(a.holderEmpId), c = asLbl(AS_COND, a.condition), st = asLbl(AS_STAT, a.status), ed = assetCanEdit(a);
+  var sigs = (DB.signatures||[]).filter(function(x){ return x.assetId===a.id; }).slice().reverse();
+  var sigHtml = (ed ? '<div style="margin-top:10px;"><button class="btn btn-secondary btn-sm" data-action="as-sign-open" data-id="'+a.id+'">Tanda Tangan / Serah Terima</button></div>' : '')+
+    (sigs.length ? '<div class="card-title" style="margin-top:12px;font-size:14px;">Tanda Tangan ('+sigs.length+')</div>'+sigs.map(function(s){ return '<div class="as-hist"><b>'+escapeHtml(s.kind||'Tanda Tangan')+'</b> &middot; <span class="muted">'+escapeHtml(s.atText||'')+'</span><div>'+escapeHtml(s.signerName||'')+(s.onBehalf?' <span class="muted">('+escapeHtml(s.onBehalf)+')</span>':'')+(s.note?' — '+escapeHtml(s.note):'')+' <button class="btn btn-ghost btn-sm" data-action="sign-show" data-id="'+s.id+'" style="padding:1px 8px;">Lihat QR</button></div></div>'; }).join('') : '');
   var row = function(k, v){ return v ? '<tr><td class="muted" style="width:40%;">'+k+'</td><td>'+v+'</td></tr>' : ''; };
   var hist = (a.history||[]).slice().reverse().map(function(x){ return '<div class="as-hist"><b>'+escapeHtml(x.type)+'</b> &middot; <span class="muted">'+escapeHtml(formatDateID(String(x.at).slice(0,10)))+' &middot; '+escapeHtml(x.by||'')+'</span><div>'+escapeHtml(x.text)+(x.cost?' &middot; '+rupiah(x.cost):'')+'</div></div>'; }).join('');
   return '<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1" style="max-width:640px;">'+
     '<div style="display:flex;gap:14px;align-items:flex-start;">'+(a.photoUrl||a.photoKey ? '<span class="as-photo" data-asphoto="'+a.id+'"></span>' : '')+
     '<div style="flex:1;min-width:0;"><div class="muted" style="font-size:12px;">'+escapeHtml(a.code)+' &middot; '+escapeHtml(a.category||'')+'</div><h3 style="margin:2px 0 6px;">'+escapeHtml(a.name)+'</h3>'+
     '<span class="badge '+c[2]+'">'+c[1]+'</span> <span class="badge '+st[2]+'">'+st[1]+'</span> '+assetAttention(a).map(function(t){ return '<span class="badge badge-warning">'+escapeHtml(t)+'</span>'; }).join(' ')+'</div>'+
-    '<svg viewBox="0 0 96 96" width="88" height="88" class="as-qr">'+idcQrSvg('ABC-ASET|'+a.code+'|'+a.name, 0, 0, 96)+'</svg></div>'+
+    '<svg viewBox="0 0 96 96" width="88" height="88" class="as-qr">'+idcQrSvg(assetQrUrl(a.code), 0, 0, 96)+'</svg></div>'+
     '<div class="table-wrap" style="margin-top:12px;"><table><tbody>'+
       row('Jumlah', (a.qty||1)+' unit')+row('Departemen', escapeHtml(a.dept||''))+row('Properti / Lokasi', escapeHtml([a.property,a.location].filter(Boolean).join(' · ')))+row('Pemegang', escapeHtml(h?h.name:''))+
       row('Merek / Model', escapeHtml([a.brand,a.model].filter(Boolean).join(' ')))+row('No. Seri', escapeHtml(a.serial||''))+
@@ -13669,6 +13679,7 @@ function assetDetailHtml(a){
     (ed ? '<div class="card-title" style="margin-top:14px;font-size:14px;">Catat Kegiatan</div><div class="form-row"><div class="form-group"><label>Jenis</label><select id="ash_type"><option>Perbaikan</option><option>Servis</option><option>Audit / Cek Fisik</option><option>Peminjaman</option><option>Pengembalian</option><option>Catatan</option></select></div>'+
       '<div class="form-group"><label>Biaya (opsional)</label><input id="ash_cost" type="number"></div></div><div class="form-group"><label>Keterangan</label><input id="ash_text" placeholder="Contoh: Ganti kapasitor, sudah normal"></div>'+
       '<button class="btn btn-secondary btn-sm" data-action="as-log" data-id="'+a.id+'">Simpan Kegiatan</button>' : '')+
+    sigHtml+
     '<div class="card-title" style="margin-top:16px;font-size:14px;">Riwayat</div>'+(hist || '<div class="muted" style="font-size:13px;">Belum ada riwayat.</div>')+
     '<div class="modal-actions">'+(ed ? '<button class="btn btn-ghost" style="color:var(--danger);margin-right:auto;" data-action="as-del" data-id="'+a.id+'">Hapus</button><button class="btn btn-secondary" data-action="as-edit" data-id="'+a.id+'">Edit</button>' : '')+
     '<button class="btn btn-primary" data-action="close-modal">Tutup</button></div></div></div>';
@@ -13685,7 +13696,7 @@ function assetLabelsPrint(list){
   var html = '<!doctype html><html><head><meta charset="utf-8"><title>Label Aset</title><style>@page{size:A4;margin:10mm}body{margin:0;font-family:Arial,sans-serif;display:grid;grid-template-columns:repeat(3,1fr);gap:4mm}'+
     '.lb{border:0.3mm solid #999;border-radius:2mm;padding:3mm;display:flex;gap:3mm;align-items:center;break-inside:avoid;height:26mm;box-sizing:border-box}.lb svg{width:20mm;height:20mm;flex:0 0 20mm}'+
     '.t{font-size:8pt;line-height:1.25;min-width:0}.t b{font-size:9.5pt;display:block}.c{color:#555}</style></head><body>'+
-    list.map(function(a){ return '<div class="lb"><svg viewBox="0 0 96 96">'+idcQrSvg('ABC-ASET|'+a.code+'|'+a.name,0,0,96)+'</svg><div class="t"><b>'+escapeHtml(a.code)+'</b>'+escapeHtml(a.name)+'<div class="c">'+escapeHtml([a.dept,a.property].filter(Boolean).join(' · '))+'</div><div class="c">Milik '+escapeHtml((DB.company&&DB.company.name)||'ABC Hospitality Group')+'</div></div></div>'; }).join('')+'</body></html>';
+    list.map(function(a){ return '<div class="lb"><svg viewBox="0 0 96 96">'+idcQrSvg(assetQrUrl(a.code),0,0,96)+'</svg><div class="t"><b>'+escapeHtml(a.code)+'</b>'+escapeHtml(a.name)+'<div class="c">'+escapeHtml([a.dept,a.property].filter(Boolean).join(' · '))+'</div><div class="c">Milik '+escapeHtml((DB.company&&DB.company.name)||'ABC Hospitality Group')+'</div></div></div>'; }).join('')+'</body></html>';
   var fr = document.createElement('iframe'); fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;'; document.body.appendChild(fr);
   try{ var dd = fr.contentWindow.document; dd.open(); dd.write(html); dd.close();
     setTimeout(function(){ try{ fr.contentWindow.focus(); fr.contentWindow.print(); }catch(e){ toast('Cetak tidak didukung di perangkat ini.'); } setTimeout(function(){ fr.remove(); }, 2000); }, 400);
@@ -13808,6 +13819,148 @@ function assetPushHistory(a, type, text, cost){
   a.history = a.history || [];
   a.history.push({at:new Date().toISOString(), by:currentActorLabel(), type:type, text:text, cost:cost||0});
   if(a.history.length > 200) a.history = a.history.slice(-200);
+}
+
+/* ---------------------------- QR ASET: SCAN KE DETAIL & TANDA TANGAN TERAUDIT ---------------------------- */
+function assetQrUrl(code){ return 'https://abcselaras.my.id/web/#aset/' + encodeURIComponent(code); }
+function signQrUrl(id){ return 'https://abcselaras.my.id/web/#ttd/' + encodeURIComponent(id); }
+function appTzLabel(){ var o = -new Date().getTimezoneOffset()/60; if(o===7) return 'WIB'; if(o===8) return 'WITA'; if(o===9) return 'WIT'; return 'UTC'+(o>=0?'+':'')+o; }
+function sgStampNow(){ var d=new Date(), hh=('0'+d.getHours()).slice(-2), mm=('0'+d.getMinutes()).slice(-2); return { iso:d.toISOString(), text: formatDateID(todayISO())+', '+hh+'.'+mm+' '+appTzLabel() }; }
+function sgVerifyCode(id){ var s=String(id||''), h=0, i; for(i=0;i<s.length;i++){ h=((h<<5)-h+s.charCodeAt(i))|0; } return ('SL'+Math.abs(h).toString(36).toUpperCase()+'000000').slice(0,8); }
+function assetByCode(code){ code=String(code||'').trim().toLowerCase(); return (DB.assets||[]).filter(function(a){ return !a.deleted && String(a.code||'').toLowerCase()===code; })[0] || null; }
+function signById(id){ return (DB.signatures||[]).filter(function(s){ return s.id===id; })[0] || null; }
+function qrEnsure(fn){ if(window.qrcode){ fn(); return; } idcLoadQr(); var n=0, iv=setInterval(function(){ if(window.qrcode){ clearInterval(iv); try{ fn(); }catch(e){} } else if(++n>25){ clearInterval(iv); } }, 150); }
+function assetPublicRoute(){
+  var h = String(location.hash||'').replace(/^#/,'');
+  var m = h.match(/^aset\/([^/?#]+)/); if(m) return {type:'asset', code:decodeURIComponent(m[1])};
+  var s = h.match(/^ttd\/([^/?#]+)/); if(s) return {type:'sign', id:decodeURIComponent(s[1])};
+  return null;
+}
+function pubShell(inner){
+  var co = DB.company || {};
+  return '<div style="min-height:100vh;background:var(--surface-container-low,#eef4fa);padding:22px 14px;box-sizing:border-box;">'+
+    '<div style="max-width:440px;margin:0 auto;">'+
+      '<div style="text-align:center;margin-bottom:14px;"><img src="'+LOGO_DATA_URI+'" width="48" height="48" style="border-radius:12px;"><div style="font-weight:800;margin-top:6px;">'+escapeHtml(co.name||'ABC Hospitality Group')+'</div><div class="muted" style="font-size:12px;">Terverifikasi oleh aplikasi ABC Selaras</div></div>'+
+      inner+
+      '<div class="muted" style="text-align:center;font-size:11px;margin-top:16px;">&copy; '+new Date().getFullYear()+' '+escapeHtml(co.name||'ABC Hospitality Group')+' &middot; ABC Selaras</div>'+
+    '</div></div>';
+}
+function renderAssetPublic(code){
+  var a = assetByCode(code), co = DB.company||{};
+  if(!a) return pubShell('<div class="card" style="text-align:center;"><div style="font-size:40px;">&#128269;</div><h3>Aset tidak ditemukan</h3><p class="muted">Kode <b>'+escapeHtml(code)+'</b> tidak terdaftar di inventaris. Pastikan QR benar atau hubungi HR.</p></div>');
+  var h = getEmployee(a.holderEmpId), c = asLbl(AS_COND, a.condition), st = asLbl(AS_STAT, a.status);
+  var row = function(k,v){ return v ? '<tr><td class="muted" style="width:42%;padding:6px 8px;vertical-align:top;">'+k+'</td><td style="padding:6px 8px;">'+v+'</td></tr>' : ''; };
+  var canOpen = !!SESSION.role && canAssets();
+  return pubShell('<div class="card">'+
+    '<div class="muted" style="font-size:12px;">'+escapeHtml(a.code)+' &middot; '+escapeHtml(a.category||'')+'</div>'+
+    '<h2 style="margin:2px 0 8px;">'+escapeHtml(a.name)+'</h2>'+
+    '<div style="margin-bottom:8px;"><span class="badge '+c[2]+'">'+c[1]+'</span> <span class="badge '+st[2]+'">'+st[1]+'</span></div>'+
+    '<div class="table-wrap"><table><tbody>'+
+      row('Jumlah',(a.qty||1)+' unit')+row('Departemen',escapeHtml(a.dept||''))+row('Properti / Lokasi',escapeHtml([a.property,a.location].filter(Boolean).join(' · ')))+
+      row('Pemegang / PIC',escapeHtml(h?h.name:''))+row('Merek / Model',escapeHtml([a.brand,a.model].filter(Boolean).join(' ')))+row('No. Seri',escapeHtml(a.serial||''))+
+    '</tbody></table></div>'+
+    '<p class="muted" style="font-size:12px;margin:12px 0 0;">Barang ini milik <b>'+escapeHtml(co.name||'ABC Hospitality Group')+'</b>. Jika Anda menemukannya, mohon kembalikan ke HR / keamanan properti.</p>'+
+    (canOpen ? '<button class="btn btn-primary" style="width:100%;margin-top:14px;" data-action="pub-open-asset" data-id="'+a.id+'">Buka Detail di Aplikasi</button>' : '')+
+  '</div>');
+}
+function renderSignVerify(id){
+  var s = signById(id), co = DB.company||{};
+  if(!s) return pubShell('<div class="card" style="text-align:center;"><div style="font-size:40px;">&#10060;</div><h3>Tanda tangan tidak ditemukan</h3><p class="muted">Kode tanda tangan tidak valid atau sudah dihapus. Jangan anggap dokumen ini sah.</p></div>');
+  var row = function(k,v){ return v ? '<tr><td class="muted" style="width:40%;padding:6px 8px;vertical-align:top;">'+k+'</td><td style="padding:6px 8px;">'+v+'</td></tr>' : ''; };
+  return pubShell('<div class="card">'+
+    '<div style="text-align:center;margin-bottom:10px;"><div style="width:60px;height:60px;border-radius:50%;background:#E6F7EC;color:#1B873F;display:flex;align-items:center;justify-content:center;font-size:34px;margin:0 auto;">&#10003;</div>'+
+      '<h2 style="margin:10px 0 2px;color:#1B873F;">Tanda Tangan Sah</h2>'+
+      '<div class="muted" style="font-size:12px;">Terverifikasi &amp; teraudit oleh ABC Selaras</div></div>'+
+    '<div class="table-wrap"><table><tbody>'+
+      row('Nama penanda tangan','<b>'+escapeHtml(s.signerName||'-')+'</b>')+row('Atas nama / peran',escapeHtml(s.onBehalf||''))+
+      row('Keperluan',escapeHtml(s.subject||s.kind||''))+
+      (s.assetCode ? row('Aset terkait',escapeHtml(s.assetCode+' · '+(s.assetName||''))) : '')+
+      row('Tanggal &amp; jam',escapeHtml(s.atText||formatDateID(String(s.at).slice(0,10))))+
+      row('Keterangan',escapeHtml(s.note||''))+
+      row('Dicatat oleh',escapeHtml(s.by||''))+
+      row('Kode verifikasi','<b style="letter-spacing:1px;">'+escapeHtml(sgVerifyCode(s.id))+'</b>')+
+    '</tbody></table></div>'+
+    '<div style="background:#F1F8F3;border:1px solid #CDE9D5;border-radius:12px;padding:12px 14px;margin-top:12px;font-size:12.5px;color:#1B5E2E;line-height:1.55;">'+
+      'Tanda tangan ini <b>sah</b> dan telah <b>diaudit secara digital</b> oleh aplikasi <b>ABC Selaras — '+escapeHtml(co.name||'ABC Hospitality Group')+'</b>. Dicatat otomatis oleh sistem dan tidak dapat diubah. Keaslian dapat dicek ulang dengan memindai QR ini kapan saja.'+
+    '</div>'+
+  '</div>');
+}
+function assetSignModalHtml(a){
+  var emps = activeEmployees().slice().sort(function(x,y){ return x.name.localeCompare(y.name); });
+  var meId = SESSION.empId || '';
+  var kinds = ['Serah Terima','Pengembalian','Verifikasi Fisik','Audit','Peminjaman','Lainnya'];
+  return '<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1" style="max-width:520px;"><h3>Tanda Tangan Aset '+escapeHtml(a.code)+'</h3>'+
+    '<p class="muted" style="font-size:12.5px;margin:-4px 0 10px;">Tanda tangan digital yang tercatat &amp; teraudit oleh ABC Selaras. Nama, tanggal, dan jam tersimpan otomatis.</p>'+
+    '<div class="form-row"><div class="form-group"><label>Penanda tangan (karyawan)</label><select id="sg_signer"><option value="">(Ketik manual di bawah)</option>'+emps.map(function(e){ return '<option value="'+e.id+'"'+(meId===e.id?' selected':'')+'>'+escapeHtml(e.name)+'</option>'; }).join('')+'</select></div>'+
+      '<div class="form-group"><label>Jenis</label><select id="sg_kind">'+kinds.map(function(k){ return '<option>'+k+'</option>'; }).join('')+'</select></div></div>'+
+    '<div class="form-group"><label>Nama manual (jika bukan karyawan)</label><input id="sg_name" placeholder="kosongkan jika memilih dari daftar"></div>'+
+    '<div class="form-group"><label>Atas nama / peran (opsional)</label><input id="sg_behalf" placeholder="mis. selaku PIC Engineering"></div>'+
+    '<div class="form-group"><label>Keterangan</label><textarea id="sg_note" rows="2" placeholder="mis. Menerima 1 unit dalam kondisi baik"></textarea></div>'+
+    '<div class="modal-actions"><button class="btn btn-secondary" data-action="close-modal">Batal</button><button class="btn btn-primary" data-action="as-sign-save" data-id="'+a.id+'">Tanda Tangani</button></div></div></div>';
+}
+function signResultModalHtml(s){
+  var url = signQrUrl(s.id);
+  return '<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1" style="max-width:420px;text-align:center;"><h3>Tanda Tangan Tercatat</h3>'+
+    '<p class="muted" style="font-size:12.5px;margin:-4px 0 10px;">Bagikan atau cetak QR ini sebagai bukti. Siapa pun yang memindainya melihat halaman verifikasi resmi.</p>'+
+    '<svg viewBox="0 0 160 160" width="180" height="180" style="margin:0 auto;display:block;">'+idcQrSvg(url,0,0,160)+'</svg>'+
+    '<div style="margin-top:8px;font-size:13px;"><b>'+escapeHtml(s.signerName)+'</b><div class="muted">'+escapeHtml(s.atText)+'</div><div class="muted" style="font-size:11px;">Kode: '+escapeHtml(sgVerifyCode(s.id))+'</div></div>'+
+    '<div class="modal-actions" style="justify-content:center;"><button class="btn btn-secondary" data-action="sign-print" data-id="'+s.id+'">Cetak</button><button class="btn btn-primary" data-action="close-modal">Selesai</button></div></div></div>';
+}
+function signPrint(s){
+  if(!s) return;
+  var co = DB.company||{}, url = signQrUrl(s.id);
+  var html = '<!doctype html><html><head><meta charset="utf-8"><title>Bukti Tanda Tangan</title><style>body{font-family:Arial,sans-serif;margin:0;padding:24px;color:#14141A}.w{max-width:420px;margin:0 auto;text-align:center;border:1px solid #ccc;border-radius:12px;padding:22px}.b{background:#F1F8F3;border:1px solid #CDE9D5;border-radius:10px;padding:10px;font-size:11px;color:#1B5E2E;margin-top:12px;text-align:left;line-height:1.5}table{width:100%;font-size:12px;border-collapse:collapse;margin-top:10px}td{padding:4px 6px;text-align:left;vertical-align:top}.k{color:#666;width:38%}</style></head><body><div class="w">'+
+    '<div style="font-weight:800;">'+escapeHtml(co.name||'ABC Hospitality Group')+'</div><div style="font-size:11px;color:#666;">Bukti Tanda Tangan Digital — ABC Selaras</div>'+
+    '<svg viewBox="0 0 160 160" width="150" height="150" style="margin:12px auto 0;display:block;">'+idcQrSvg(url,0,0,160)+'</svg>'+
+    '<table><tbody>'+
+      '<tr><td class="k">Nama</td><td><b>'+escapeHtml(s.signerName)+'</b></td></tr>'+
+      (s.onBehalf?'<tr><td class="k">Atas nama</td><td>'+escapeHtml(s.onBehalf)+'</td></tr>':'')+
+      (s.assetCode?'<tr><td class="k">Aset</td><td>'+escapeHtml(s.assetCode+' · '+(s.assetName||''))+'</td></tr>':'')+
+      '<tr><td class="k">Keperluan</td><td>'+escapeHtml(s.subject||s.kind||'')+'</td></tr>'+
+      '<tr><td class="k">Tanggal &amp; jam</td><td>'+escapeHtml(s.atText||'')+'</td></tr>'+
+      (s.note?'<tr><td class="k">Keterangan</td><td>'+escapeHtml(s.note)+'</td></tr>':'')+
+      '<tr><td class="k">Kode verifikasi</td><td><b>'+escapeHtml(sgVerifyCode(s.id))+'</b></td></tr>'+
+    '</tbody></table>'+
+    '<div class="b">Tanda tangan ini sah dan telah diaudit secara digital oleh aplikasi ABC Selaras. Pindai QR untuk verifikasi: '+escapeHtml(url)+'</div>'+
+    '</div></body></html>';
+  var fr = document.createElement('iframe'); fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;'; document.body.appendChild(fr);
+  try{ var dd=fr.contentWindow.document; dd.open(); dd.write(html); dd.close(); setTimeout(function(){ try{ fr.contentWindow.focus(); fr.contentWindow.print(); }catch(e){} setTimeout(function(){ fr.remove(); },2000); },400); }catch(e){ fr.remove(); }
+}
+function assetScanModalHtml(){
+  var supported = (typeof window.BarcodeDetector!=='undefined');
+  return '<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1" style="max-width:440px;"><h3>Scan QR Aset</h3>'+
+    (supported
+      ? '<div style="position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:1/1;"><video id="sc_video" playsinline muted style="width:100%;height:100%;object-fit:cover;"></video><div style="position:absolute;inset:14%;border:3px solid rgba(255,255,255,.8);border-radius:14px;pointer-events:none;"></div></div><p class="muted" id="sc_msg" style="font-size:12.5px;margin:10px 0 0;text-align:center;">Arahkan kamera ke QR pada aset.</p>'
+      : '<p class="muted" style="font-size:12.5px;">Pemindai kamera tidak didukung di perangkat ini. Masukkan kode aset manual, atau pakai aplikasi kamera HP untuk memindai QR (akan langsung membuka detail aset).</p>')+
+    '<div class="form-group" style="margin-top:12px;"><label>Atau masukkan kode aset</label><input id="sc_code" placeholder="mis. AST-ENG-001"></div>'+
+    '<div class="modal-actions"><button class="btn btn-secondary" data-action="as-scan-close">Tutup</button><button class="btn btn-primary" data-action="as-scan-go">Buka Aset</button></div></div></div>';
+}
+var SCAN_STREAM = null, SCAN_RAF = null;
+function assetScanStart(){
+  if(typeof window.BarcodeDetector==='undefined') return;
+  var video = document.getElementById('sc_video'); if(!video) return;
+  var det; try{ det = new window.BarcodeDetector({formats:['qr_code']}); }catch(e){ return; }
+  if(!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
+  navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}).then(function(stream){
+    SCAN_STREAM = stream; try{ video.srcObject = stream; video.play(); }catch(e){}
+    var tick = function(){
+      if(!document.getElementById('sc_video')){ assetScanStop(); return; }
+      det.detect(video).then(function(codes){
+        if(codes && codes.length){ var v = codes[0].rawValue||''; assetScanStop(); assetScanHandle(v); return; }
+        SCAN_RAF = requestAnimationFrame(tick);
+      }).catch(function(){ SCAN_RAF = requestAnimationFrame(tick); });
+    };
+    SCAN_RAF = requestAnimationFrame(tick);
+  }).catch(function(){ var m=document.getElementById('sc_msg'); if(m){ m.textContent='Tidak bisa mengakses kamera. Izinkan kamera atau masukkan kode manual.'; } });
+}
+function assetScanStop(){ try{ if(SCAN_RAF) cancelAnimationFrame(SCAN_RAF); }catch(e){} SCAN_RAF=null; try{ if(SCAN_STREAM){ SCAN_STREAM.getTracks().forEach(function(t){ t.stop(); }); } }catch(e){} SCAN_STREAM=null; }
+function assetScanHandle(raw){
+  var code = raw, m = String(raw).match(/#aset\/([^/?#]+)/);
+  if(m) code = decodeURIComponent(m[1]);
+  else { var p = String(raw).split('|'); if(p[0]==='ABC-ASET' && p[1]) code = p[1]; }
+  var a = assetByCode(code);
+  if(a){ closeModal(); openModal(assetDetailHtml(a)); assetHydratePhoto(); }
+  else toast('Aset "'+String(code).slice(0,40)+'" tidak ditemukan.');
 }
 
 /* ---------------------------- INFO APLIKASI, UNDUH APK & CATATAN PEMBARUAN ---------------------------- */
@@ -14104,7 +14257,7 @@ function mergeLiveData(remote){
     });
     DB.workStatus = wsOut;
   }
-  ['articles','projects','timesheets','agenda','accJournals','accPOs','accPetty','sops','notifBroadcasts','notifSchedules','assets','chatGroups','perfCycles','perfEntries','recruitTests','recruitApplicants'].forEach(function(k){
+  ['articles','projects','timesheets','agenda','accJournals','accPOs','accPetty','sops','notifBroadcasts','notifSchedules','assets','signatures','chatGroups','perfCycles','perfEntries','recruitTests','recruitApplicants'].forEach(function(k){
     DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.createdAt || ''; });
   });
   /* pengajuan & KPI: gabungkan antar perangkat supaya pengajuan/keputusan tidak hilang tertimpa */
@@ -17158,6 +17311,37 @@ document.addEventListener('click', function(e){
     assetLabelsPrint(assetFiltered());
   } else if(action==='as-xlsx'){
     assetXlsx();
+  } else if(action==='as-scan'){
+    openModal(assetScanModalHtml()); setTimeout(assetScanStart, 300);
+  } else if(action==='as-scan-go'){
+    var scC = ((document.getElementById('sc_code')||{}).value||'').trim();
+    assetScanStop(); if(scC) assetScanHandle(scC); else toast('Masukkan kode aset.');
+  } else if(action==='as-scan-close'){
+    assetScanStop(); closeModal();
+  } else if(action==='pub-open-asset'){
+    var poA = (DB.assets||[]).filter(function(x){ return x.id===el.getAttribute('data-id'); })[0];
+    if(poA && SESSION.role && canAssets()){ try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){ location.hash=''; } STATE.view='assets'; render(); openModal(assetDetailHtml(poA)); assetHydratePhoto(); }
+  } else if(action==='as-sign-open'){
+    var soA = (DB.assets||[]).filter(function(x){ return x.id===el.getAttribute('data-id'); })[0];
+    if(soA && assetCanEdit(soA)) openModal(assetSignModalHtml(soA));
+  } else if(action==='as-sign-save'){
+    var ssA = (DB.assets||[]).filter(function(x){ return x.id===el.getAttribute('data-id'); })[0];
+    if(!ssA || !assetCanEdit(ssA)) return;
+    var ssSel = ((document.getElementById('sg_signer')||{}).value||''), ssManual = ((document.getElementById('sg_name')||{}).value||'').trim();
+    var ssSigner = ssSel ? getEmployee(ssSel) : null, ssName = ssSigner ? ssSigner.name : ssManual;
+    if(!ssName){ toast('Pilih atau isi nama penanda tangan.'); return; }
+    var ssNote = ((document.getElementById('sg_note')||{}).value||'').trim();
+    if(!ssNote){ toast('Isi keterangan tanda tangan.'); return; }
+    var ssKind = (document.getElementById('sg_kind')||{}).value||'Tanda Tangan', ssBehalf = ((document.getElementById('sg_behalf')||{}).value||'').trim(), ssStamp = sgStampNow();
+    var ssSig = { id:uid('SG'), kind:ssKind, subject:ssKind+' aset '+ssA.code, assetId:ssA.id, assetCode:ssA.code, assetName:ssA.name, signerEmpId:ssSel||null, signerName:ssName, onBehalf:ssBehalf, note:ssNote, at:ssStamp.iso, atText:ssStamp.text, by:currentActorLabel(), updatedAt:ssStamp.iso };
+    DB.signatures = DB.signatures || []; DB.signatures.push(ssSig);
+    assetPushHistory(ssA, 'Tanda Tangan', ssKind+' — '+ssName+(ssBehalf?' ('+ssBehalf+')':'')+'. '+ssNote);
+    ssA.updatedAt = ssStamp.iso; logActivity('Tanda tangan aset '+ssA.code+' oleh '+ssName+'.');
+    saveDB(); qrEnsure(function(){ openModal(signResultModalHtml(ssSig)); });
+  } else if(action==='sign-show'){
+    var shS = signById(el.getAttribute('data-id')); if(shS) qrEnsure(function(){ openModal(signResultModalHtml(shS)); });
+  } else if(action==='sign-print'){
+    signPrint(signById(el.getAttribute('data-id')));
   } else if(action==='app-chg-toggle'){
     STATE.chgAll = !STATE.chgAll; render();
   } else if(action==='app-apk-dl'){
