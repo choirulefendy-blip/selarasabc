@@ -7256,10 +7256,30 @@ function renderStaffSchedule(){
     var txt = !sched ? '<span class="muted">Belum diatur</span>' : (sched.type==='kerja' ? sched.start+'&ndash;'+sched.end : schedOffBadge(sched));
     rows += '<tr><td>'+d+' ('+DAY_SHORT_ID[wd]+')</td><td>'+txt+'</td></tr>';
   }
+  // Jadwal tim sedepartemen (staf lain + HOD) — hanya-baca
+  var me = getEmployee(empId), teamHtml = '';
+  if(me && me.department){
+    var dept = me.department;
+    var hodIds = getDepartmentHods(dept);
+    var team = activeEmployees().filter(function(e){ return e.department===dept; });
+    hodIds.forEach(function(id){ if(!team.some(function(e){ return e.id===id; })){ var h=getEmployee(id); if(h && h.active) team.push(h); } });
+    if(team.length > 1 || hodIds.length > 0){
+      team.sort(function(a,b){
+        var ah = hodIds.indexOf(a.id)!==-1, bh = hodIds.indexOf(b.id)!==-1;
+        if(ah!==bh) return ah ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      var hodNames = hodIds.map(function(id){ var h=getEmployee(id); return h?h.name:null; }).filter(Boolean);
+      teamHtml = '<div class="card"><div class="card-title">Jadwal Tim '+escapeHtml(dept)+' &mdash; '+monthLabel(ym)+'</div>'+
+        '<div class="card-sub">Jadwal staf lain di departemen Anda'+(hodNames.length?' beserta HOD ('+escapeHtml(hodNames.join(', '))+')':'')+'. Hanya bisa dilihat.</div>'+
+        scheduleRosterHtml(team, ym, false)+'</div>';
+    }
+  }
   return ''+
   '<div class="card"><div class="card-title">Kalender Jadwal &mdash; '+monthLabel(ym)+'</div>'+renderScheduleCalendar(empId, ym)+'</div>'+
   '<div class="card"><div class="card-title">Daftar Jadwal &mdash; '+monthLabel(ym)+'</div>'+
-    '<div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Jadwal</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    '<div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Jadwal</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'+
+  teamHtml;
 }
 
 function renderStaffAttendance(){
