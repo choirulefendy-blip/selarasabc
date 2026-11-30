@@ -1456,38 +1456,38 @@
   .a4-paper-viewport{width:100%;overflow:hidden;position:relative;display:block;}
   .a4-doc{
     background:#FFFFFF;color:#0F172A;width:794px;min-width:794px;max-width:794px;min-height:940px;margin:0 auto;
-    padding:36px 42px;border:1px solid #CBD5E1;border-radius:8px;
-    box-shadow:0 12px 32px rgba(15,23,42,.12);font-family:'Plus Jakarta Sans',Arial,sans-serif;
-    font-size:12.5px;line-height:1.55;position:relative;box-sizing:border-box;
+    padding:36px 42px;border:1px solid #BBBBBB;border-radius:8px;
+    box-shadow:0 12px 32px rgba(15,23,42,.12);font-family:Arial,Helvetica,sans-serif;
+    font-size:11.5px;line-height:1.55;position:relative;box-sizing:border-box;
     display:flex;flex-direction:column;justify-content:space-between;
     transform-origin:top left;
   }
   .a4-kop{
     display:flex;align-items:center;gap:18px;padding-bottom:14px;
-    border-bottom:3px double #0F172A;margin-bottom:18px;
+    border-bottom:2px solid #111111;margin-bottom:18px;
   }
   .a4-kop-logo{
     width:72px;height:68px;border-radius:10px;object-fit:contain;flex-shrink:0;
     border:none;background:transparent;padding:2px;
   }
   .a4-kop-body{flex:1;min-width:0;}
-  .a4-kop-company{font-size:19px;font-weight:800;letter-spacing:.02em;color:#0F172A;text-transform:uppercase;line-height:1.2;}
+  .a4-kop-company{font-size:19px;font-weight:700;letter-spacing:.01em;color:#000000;text-transform:uppercase;line-height:1.2;}
   .a4-kop-dept{
-    display:inline-block;margin-top:4px;padding:2px 10px;border-radius:4px;
-    background:#EFF6FF;border:1px solid #BFDBFE;color:#1D4ED8;
-    font-size:11.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;
+    display:inline-block;margin-top:4px;padding:2px 10px;border-radius:3px;
+    background:transparent;border:1px solid #777777;color:#222222;
+    font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
   }
-  .a4-kop-addr{font-size:11px;color:#475569;margin-top:4px;line-height:1.4;}
+  .a4-kop-addr{font-size:10.5px;color:#444444;margin-top:4px;line-height:1.4;}
   .a4-kop-right{text-align:right;flex-shrink:0;}
-  .a4-kop-code{font-family:monospace;font-size:10.5px;font-weight:700;color:#334155;background:#F8FAFC;border:1px solid #CBD5E1;padding:4px 8px;border-radius:6px;}
+  .a4-kop-code{font-family:Arial,Helvetica,sans-serif;font-size:10px;font-weight:700;color:#333333;background:transparent;border:1px solid #999999;padding:4px 8px;border-radius:4px;}
   .a4-title-block{text-align:center;margin:10px 0 18px;}
-  .a4-title-block h3{margin:0;font-size:15.5px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:#0F172A;text-decoration:underline;text-underline-offset:4px;}
-  .a4-title-block .a4-doc-no{font-size:11.5px;color:#475569;margin-top:4px;font-weight:600;}
-  .a4-sec-title{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#334155;margin:14px 0 6px;border-left:3px solid #374BFF;padding-left:8px;}
-  table.a4-table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:12.5px;}
-  table.a4-table th,table.a4-table td{border:1px solid #CBD5E1;padding:8px 12px;text-align:left;vertical-align:top;color:#0F172A;}
-  table.a4-table th{background:#F1F5F9;font-weight:700;width:32%;color:#1E293B;font-size:11.5px;text-transform:none;letter-spacing:0;}
-  .a4-statement{font-size:12px;color:#334155;margin:10px 0 18px;text-align:justify;line-height:1.6;}
+  .a4-title-block h3{margin:0;font-size:17px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:#000000;text-decoration:underline;text-underline-offset:4px;}
+  .a4-title-block .a4-doc-no{font-size:11px;color:#444444;margin-top:4px;font-weight:600;}
+  .a4-sec-title{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#111111;margin:14px 0 6px;border-left:3px solid #111111;padding-left:8px;}
+  table.a4-table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11.5px;}
+  table.a4-table th,table.a4-table td{border:1px solid #999999;padding:8px 12px;text-align:left;vertical-align:top;color:#000000;}
+  table.a4-table th{background:#F2F2F2;font-weight:700;width:32%;color:#111111;font-size:11px;text-transform:none;letter-spacing:0;}
+  .a4-statement{font-size:11.5px;color:#222222;margin:10px 0 18px;text-align:justify;line-height:1.6;}
   .a4-sign-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:22px;page-break-inside:avoid;}
   .a4-sign-grid.cols-2{grid-template-columns:repeat(2,minmax(0,1fr));}
   .a4-sign-col{border:1px solid #CBD5E1;border-radius:8px;padding:10px 12px;text-align:center;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;min-height:168px;}
@@ -1499,21 +1499,21 @@
   .a4-sign-area{min-height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:6px 4px;position:relative;}
   .a4-sign-img{max-height:66px;max-width:165px;object-fit:contain;display:block;margin:2px auto 0;}
   .a4-legal-stamp{
-    display:inline-flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;
-    border:1.5px solid #BFDBFE;background:#F8FAFC;color:#0F172A;text-align:left;width:100%;max-width:236px;box-sizing:border-box;
+    display:inline-flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;
+    border:1px solid #999999;background:#FAFAFA;color:#111111;text-align:left;width:100%;max-width:236px;box-sizing:border-box;
   }
   .a4-legal-stamp.rejected{border-color:#FCA5A5;background:#FEF2F2;color:#991B1B;}
   .a4-legal-stamp img.a4-dsig-logo{width:30px;height:28px;object-fit:contain;background:transparent;padding:0;flex-shrink:0;border-radius:0;}
   .a4-legal-stamp-txt{font-size:8.5px;line-height:1.35;font-weight:600;color:#1E293B;flex:1;min-width:0;}
   .a4-legal-stamp-txt .dsig-line1{display:block;font-size:8.8px;font-weight:700;color:#0F172A;word-break:break-word;}
-  .a4-legal-stamp-txt .dsig-line1 strong{color:#1D4ED8;font-weight:800;}
+  .a4-legal-stamp-txt .dsig-line1 strong{color:#111111;font-weight:700;}
   .a4-legal-stamp.rejected .a4-legal-stamp-txt .dsig-line1 strong{color:#B91C1C;}
   .a4-legal-stamp-txt .dsig-line2{display:block;font-size:8px;color:#475569;margin-top:2px;font-weight:600;}
   .a4-dsig-qr{flex:0 0 38px;width:38px;height:38px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:5px;padding:2px;display:flex;align-items:center;justify-content:center;box-sizing:border-box;}
   .a4-dsig-qr svg{width:100%;height:100%;display:block;}
-  .a4-sign-person{border-top:1px solid #0F172A;padding-top:5px;margin-top:4px;}
-  .a4-sign-name{font-size:11.5px;font-weight:800;color:#0F172A;line-height:1.25;}
-  .a4-sign-title{font-size:10px;color:#475569;margin-top:1px;}
+  .a4-sign-person{border-top:1px solid #111111;padding-top:5px;margin-top:4px;}
+  .a4-sign-name{font-size:11.5px;font-weight:700;color:#000000;line-height:1.25;}
+  .a4-sign-title{font-size:10px;color:#444444;margin-top:1px;}
   .a4-foot-legal{
     margin-top:20px;padding-top:10px;border-top:1px solid #CBD5E1;
     display:flex;align-items:center;justify-content:space-between;gap:12px;
@@ -2614,6 +2614,7 @@ var APV_NOTE = '';     /* catatan (mis. SOP) yang diteruskan setelah modal digan
 var APPROVAL_GATE_ACTIONS = {
   'approve-leave-request':1, 'reject-leave-request':1,
   'approve-overtime-request':1, 'reject-overtime-request':1,
+  'swap-peer-approve':1, 'swap-peer-reject':1, 'swap-approve':1, 'swap-reject':1,
   'approve-form-request':1, 'reject-form-request':1,
   'approve-kpi-record':1, 'reject-kpi-record':1,
   'approve-schedule':1, 'reject-schedule':1,
@@ -3147,6 +3148,7 @@ function seedData(){
     otherDeductions:{},
     otherAllowances:{},
     leaveRequests:[],
+    swapRequests:[],
     formRequests:[],
     announcements:[],
     activityLog:[],
@@ -3561,6 +3563,7 @@ function runDBMigrations(){
   if(!DB.schedules) DB.schedules = {};
   if(!DB.attendance) DB.attendance = {};
   if(!DB.leaveRequests) DB.leaveRequests = [];
+  if(!DB.swapRequests) DB.swapRequests = [];
   if(!DB.formRequests) DB.formRequests = [];
   if(!DB.announcements) DB.announcements = [];
   if(!DB.activityLog) DB.activityLog = [];
@@ -4629,7 +4632,7 @@ function iconSvg(name, size){
 var NAV_ICON_MAP = {
   privileges:'settings', sop:'clipboard', org:'users', 'id-card':'idcard', 'hr-profile':'user', assets:'box',
   dashboard:'grid', report:'chart', employees:'users', attendance:'clock', 'hod-attendance':'clock', checkin:'clock',
-  schedule:'calendar', 'schedule-approval':'calendarCheck', 'leave-request':'calendarCheck', 'leave-approval':'calendarCheck',
+  schedule:'calendar', 'schedule-approval':'calendarCheck', 'leave-request':'calendarCheck', 'leave-approval':'calendarCheck', 'swap-request':'calendarCheck', 'swap-approval':'calendarCheck',
   'kpi':'chart', 'kpi-approval':'chart',
   'form-request':'fileText', 'form-approval':'fileText', announcements:'megaphone', articles:'fileText', payroll:'banknote',
   'my-payslip':'banknote', 'my-schedule':'calendar', 'my-attendance':'clock', 'activity-log':'history', settings:'settings',
@@ -4657,6 +4660,7 @@ function navItemsForBase(role){
       {v:'recruit', label:'Selaras Rekrut'},
       {v:'leave-approval', label:'Pengajuan Cuti'},
       {v:'overtime-approval', label:'Pengajuan Lembur'},
+      {v:'swap-approval', label:'Tukar Shift/Libur'},
       {v:'form-approval', label:'Form & Approval'},
       {v:'announcements', label:'Pengumuman'},{v:'articles', label:'Artikel'},
       {v:'payroll', label:'Penggajian'},
@@ -4690,6 +4694,7 @@ function navItemsForBase(role){
       {v:'privileges', label:'Hak Akses Staff'},
       {v:'leave-request', label:'Pengajuan Cuti'},
       {v:'overtime-request', label:'Pengajuan Lembur'},
+      {v:'swap-request', label:'Tukar Shift/Libur'},
       {v:'form-request', label:'Form & Approval'},
       {v:'announcements', label:'Pengumuman'},{v:'articles', label:'Artikel'},
       {v:'my-payslip', label:'Slip Gaji Saya'},
@@ -4715,6 +4720,7 @@ function navItemsForBase(role){
     {v:'perf-me', label:'Performance Review'},
     {v:'leave-request', label:'Pengajuan Cuti'},
     {v:'overtime-request', label:'Pengajuan Lembur'},
+    {v:'swap-request', label:'Tukar Shift/Libur'},
     {v:'form-request', label:'Form & Approval'},
     {v:'announcements', label:'Pengumuman'},{v:'articles', label:'Artikel'},
     {v:'my-payslip', label:'Slip Gaji'},
@@ -4734,7 +4740,7 @@ function navGroupsFor(role){
   if(role==='hr'){
     return {top:['dashboard','ai-assistant'], groups:[
       {id:'sdm', label:'SDM', views:['employees','daily-tasks','attendance','report','payroll','org','id-card','assets']},
-      {id:'persetujuan', label:'Persetujuan', views:['schedule-approval','kpi-approval','perf-review','leave-approval','overtime-approval','form-approval']},
+      {id:'persetujuan', label:'Persetujuan', views:['schedule-approval','kpi-approval','perf-review','leave-approval','overtime-approval','swap-approval','form-approval']},
       {id:'rekrutmen', label:'Rekrutmen', views:['recruit']},
       {id:'komunikasi', label:'Komunikasi', views:['chat','announcements','articles','banners','sop']},
       {id:'tugas', label:'Tugas & Aktivitas', views:['todo','accounting','activity-log']},
@@ -4744,7 +4750,7 @@ function navGroupsFor(role){
   if(role==='hod'){
     return {top:['dashboard','ai-assistant','checkin'], groups:[
       {id:'tim', label:'Tim Saya', views:['hod-attendance','report','schedule','kpi','perf-me','daily-tasks','assets','privileges']},
-      {id:'pengajuan', label:'Pengajuan', views:['leave-request','overtime-request','form-request']},
+      {id:'pengajuan', label:'Pengajuan', views:['leave-request','overtime-request','swap-request','form-request']},
       {id:'komunikasi', label:'Komunikasi', views:['chat','announcements','articles','sop','org']},
       {id:'tugas', label:'Tugas & Aktivitas', views:['todo','my-activity']},
       {id:'akun', label:'Akun Saya', views:['my-payslip','my-profile','id-card','notif-settings']}
@@ -4752,7 +4758,7 @@ function navGroupsFor(role){
   }
   return {top:['dashboard','ai-assistant','checkin'], groups:[
     {id:'jadwal', label:'Jadwal & Absensi', views:['my-schedule','my-attendance','report','daily-tasks']},
-    {id:'pengajuan', label:'Pengajuan', views:['leave-request','overtime-request','form-request','perf-me']},
+    {id:'pengajuan', label:'Pengajuan', views:['leave-request','overtime-request','swap-request','form-request','perf-me']},
     {id:'komunikasi', label:'Komunikasi', views:['chat','announcements','articles','sop','org']},
     {id:'tugas', label:'Tugas & Aktivitas', views:['todo','assets','my-activity']},
     {id:'akun', label:'Akun Saya', views:['my-payslip','my-profile','id-card','notif-settings']}
@@ -4810,6 +4816,7 @@ function viewTitle(v){
     attendance:'Absensi & Pencocokan Jadwal', payroll:'Penggajian', 'payroll-detail':'Detail Slip Gaji',
     settings:'Pengaturan Sistem', 'my-schedule':'Jadwal Saya', 'my-attendance':'Absensi Saya', 'my-payslip':'Slip Gaji Saya',
     'leave-request':'Pengajuan Cuti', 'leave-approval':'Pengajuan Cuti',
+    'swap-request':'Tukar Shift/Libur', 'swap-approval':'Tukar Shift/Libur',
     'form-request':'Form & Approval', 'form-approval':'Form & Approval',
     checkin:'Absen', announcements:'Pengumuman', articles:'Artikel ABC', 'activity-log':'Riwayat Aktivitas',
     'schedule-approval':'Persetujuan Jadwal', 'hod-attendance':'Absensi Tim', report:'Laporan & Grafik',
@@ -4850,6 +4857,7 @@ function renderShell(){
     else if(STATE.view==='recruit') body = renderRecruitPage();
     else if(STATE.view==='leave-approval') body = renderLeaveApprovalPage();
     else if(STATE.view==='overtime-approval') body = renderOvertimeApprovalPage();
+    else if(STATE.view==='swap-approval') body = renderSwapApprovalPage();
     else if(STATE.view==='form-approval') body = renderFormApprovalPage();
     else if(STATE.view==='announcements') body = renderAnnouncementsPage();
     else if(STATE.view==='articles') body = renderArticlesPage();
@@ -4883,6 +4891,7 @@ function renderShell(){
     else if(STATE.view==='daily-tasks') body = renderDailyTasksPage();
     else if(STATE.view==='leave-request') body = renderLeaveRequestPage();
     else if(STATE.view==='overtime-request') body = renderOvertimeRequestPage();
+    else if(STATE.view==='swap-request') body = renderSwapRequestPage();
     else if(STATE.view==='form-request') body = renderFormRequestPage();
     else if(STATE.view==='announcements') body = renderAnnouncementsPage();
     else if(STATE.view==='articles') body = renderArticlesPage();
@@ -4912,6 +4921,7 @@ function renderShell(){
     else if(STATE.view==='daily-tasks') body = renderDailyTasksPage();
     else if(STATE.view==='leave-request') body = renderLeaveRequestPage();
     else if(STATE.view==='overtime-request') body = renderOvertimeRequestPage();
+    else if(STATE.view==='swap-request') body = renderSwapRequestPage();
     else if(STATE.view==='form-request') body = renderFormRequestPage();
     else if(STATE.view==='announcements') body = renderAnnouncementsPage();
     else if(STATE.view==='articles') body = renderArticlesPage();
@@ -7780,12 +7790,12 @@ function renderOfficialA4DocHtml(kind, req, isDraft){
   var yr = subParts[0] || '2026';
   var romM = getRomanMonth(subParts[1] || 1);
   var rawId = String(req.id || 'DRAFT').toUpperCase();
-  var docTypeCode = kind==='leave' ? 'FORM-CUTI' : (kind==='overtime' ? 'FORM-LEMBUR' : 'FORM-APPR');
+  var docTypeCode = kind==='leave' ? 'FORM-CUTI' : (kind==='overtime' ? 'FORM-LEMBUR' : (kind==='swap' ? 'FORM-TUKAR' : 'FORM-APPR'));
   var docNo = rawId+'/'+docTypeCode+'/ABC-'+deptCode+'/'+romM+'/'+yr;
 
   var docTitle = kind==='leave'
     ? 'SURAT PENGAJUAN CUTI / IZIN KARYAWAN'
-    : (kind==='overtime' ? 'SURAT PERINTAH & PENGAJUAN LEMBUR (OVERTIME)' : 'FORMULIR PENGAJUAN & PERSETUJUAN (FORM & APPROVAL)');
+    : (kind==='overtime' ? 'SURAT PERINTAH & PENGAJUAN LEMBUR (OVERTIME)' : (kind==='swap' ? 'SURAT PENGAJUAN TUKAR SHIFT / HARI LIBUR' : 'FORMULIR PENGAJUAN & PERSETUJUAN (FORM & APPROVAL)'));
 
   var statusKey = req.status || 'draft';
   var statusBadgeHtml = '';
@@ -7798,7 +7808,7 @@ function renderOfficialA4DocHtml(kind, req, isDraft){
   } else if(statusKey==='withdrawn'){
     statusBadgeHtml = '<span class="a4-sign-Decision rj">DITARIK KEMBALI</span>';
   } else {
-    var stMeta = (kind==='form' ? FORM_STATUS_META[statusKey] : LEAVE_STATUS_META[statusKey]) || {label:'Menunggu Persetujuan'};
+    var stMeta = (kind==='form' ? FORM_STATUS_META[statusKey] : (kind==='swap' ? SWAP_STATUS_META[statusKey] : LEAVE_STATUS_META[statusKey])) || {label:'Menunggu Persetujuan'};
     statusBadgeHtml = '<span class="a4-sign-Decision wait">'+escapeHtml(stMeta.label.toUpperCase())+'</span>';
   }
 
@@ -7825,6 +7835,20 @@ function renderOfficialA4DocHtml(kind, req, isDraft){
       '<tr><th>Total Durasi Lembur</th><td><strong>'+escapeHtml(String(otDur))+' Jam</strong></td></tr>'+
       '<tr><th>Uraian Pekerjaan Lembur</th><td>'+escapeHtml(req.description || '-')+'</td></tr>'+
       '<tr><th>Lampiran Pendukung</th><td>'+escapeHtml(req.fileName || (req.fileKey||req.fileUrl ? 'Lampiran Terlampir' : 'Tidak ada lampiran'))+'</td></tr>';
+  } else if(kind==='swap'){
+    var swPeer = req.peerEmpId ? getEmployee(req.peerEmpId) : null;
+    var swDetail = req.mode==='self'
+      ? ('<tr><th>Tanggal Asal</th><td><strong>'+escapeHtml(formatDateID(req.myDate))+'</strong></td></tr>'+
+         '<tr><th>Tanggal Tujuan (Pengganti)</th><td><strong>'+escapeHtml(formatDateID(req.toDate))+'</strong></td></tr>')
+      : ('<tr><th>Tanggal Anda</th><td><strong>'+escapeHtml(formatDateID(req.myDate))+'</strong></td></tr>'+
+         '<tr><th>Rekan Penukar</th><td><strong>'+escapeHtml(swPeer?swPeer.name:'-')+'</strong>'+(swPeer&&swPeer.position?' &mdash; '+escapeHtml(swPeer.position):'')+'</td></tr>'+
+         '<tr><th>Tanggal Rekan (Diambil)</th><td><strong>'+escapeHtml(formatDateID(req.peerDate))+'</strong></td></tr>'+
+         '<tr><th>Konfirmasi Rekan</th><td>'+(req.peerDecisionAt ? 'Disetujui rekan pada '+escapeHtml(formatDateID(String(req.peerDecisionAt).slice(0,10))) : (req.status==='pending_peer' ? 'Menunggu konfirmasi rekan' : (req.rejectedBy==='peer' ? 'Ditolak rekan' : '-')))+'</td></tr>');
+    detailRowsHtml = ''+
+      '<tr><th>Jenis Pengajuan</th><td><strong>Tukar '+escapeHtml(swapKindLabel(req.kind))+' &mdash; '+escapeHtml(swapModeLabel(req.mode))+'</strong></td></tr>'+
+      swDetail+
+      '<tr><th>Alasan</th><td>'+escapeHtml(req.reason || '-')+'</td></tr>'+
+      '<tr><th>Lampiran Pendukung</th><td>'+escapeHtml(req.fileName || (req.fileKey||req.fileUrl ? 'Lampiran Terlampir' : 'Tidak ada lampiran'))+'</td></tr>';
   } else {
     detailRowsHtml = ''+
       '<tr><th>Tanggal Pengajuan</th><td><strong>'+escapeHtml(formatDateID(subIso))+'</strong></td></tr>'+
@@ -7837,10 +7861,10 @@ function renderOfficialA4DocHtml(kind, req, isDraft){
   var hodIds = getDepartmentHods(deptName) || [];
   var hodEmp = req.hodBy ? getEmployee(req.hodBy) : (hodIds.length ? getEmployee(hodIds[0]) : null);
   var applicantIsHod = isHOD(emp.id) || hodIds.indexOf(emp.id)!==-1;
-  var hasHodStage = (kind==='leave' || kind==='overtime') && hodIds.length>0 && !applicantIsHod;
+  var hasHodStage = (kind==='leave' || kind==='overtime' || kind==='swap') && hodIds.length>0 && !applicantIsHod;
 
   var hodState = 'waiting', hodDecisionBadge = '<span class="a4-sign-Decision wait">Menunggu HOD</span>';
-  if(kind==='leave' || kind==='overtime'){
+  if(kind==='leave' || kind==='overtime' || kind==='swap'){
     if(!hasHodStage){
       hodState = applicantIsHod ? 'approved' : 'skipped';
       hodDecisionBadge = applicantIsHod
@@ -7883,7 +7907,7 @@ function renderOfficialA4DocHtml(kind, req, isDraft){
     '</div>';
   }
 
-  var showThreeCols = (kind==='leave' || kind==='overtime');
+  var showThreeCols = (kind==='leave' || kind==='overtime' || kind==='swap');
   var signGridHtml = ''+
     '<div class="a4-sign-grid'+(showThreeCols?'':' cols-2')+'">'+
       '<div class="a4-sign-col">'+
@@ -8071,6 +8095,7 @@ function findRequestByKindAndId(kind, id){
   if(kind==='leave') return (DB.leaveRequests||[]).filter(function(r){ return r.id===id; })[0] || null;
   if(kind==='overtime') return (DB.overtimeRequests||[]).filter(function(r){ return r.id===id; })[0] || null;
   if(kind==='form') return (DB.formRequests||[]).filter(function(r){ return r.id===id; })[0] || null;
+  if(kind==='swap') return (DB.swapRequests||[]).filter(function(r){ return r.id===id; })[0] || null;
   return null;
 }
 
@@ -8955,6 +8980,135 @@ function rejectLeaveModalHtml(reqId){
       '</div>'+
     '</div>'+
   '</div>';
+}
+
+/* ============================ TUKAR SHIFT / HARI LIBUR ============================
+   Dua mode: 'peer' (tukar dengan rekan) & 'self' (ganti sendiri).
+   Alur peer: Rekan setuju -> HOD -> HR. Alur self: HOD -> HR (HOD dilewati bila
+   pemohon HOD / departemen tanpa HOD). Alasan wajib, lampiran opsional. */
+var SWAP_STATUS_META = {
+  pending_peer:{label:'Menunggu Rekan', cls:'badge-warning'},
+  pending_hod:{label:'Menunggu HOD', cls:'badge-warning'},
+  pending_hr:{label:'Menunggu HR', cls:'badge-warning'},
+  approved:{label:'Disetujui', cls:'badge-success'},
+  rejected:{label:'Ditolak', cls:'badge-danger'},
+  cancelled:{label:'Dibatalkan', cls:'badge-neutral'}
+};
+function swapKindLabel(k){ return k==='shift' ? 'Shift' : 'Hari Libur'; }
+function swapModeLabel(m){ return m==='self' ? 'Ganti Sendiri' : 'Tukar dengan Rekan'; }
+function swapFindById(id){ return (DB.swapRequests||[]).filter(function(r){ return r.id===id; })[0] || null; }
+function swapPostPeerStatus(ownerId){
+  var owner = getEmployee(ownerId) || {};
+  var hodIds = getDepartmentHods(owner.department) || [];
+  var ownerIsHod = getHodDepartments(ownerId).length > 0;
+  return (hodIds.length===0 || ownerIsHod) ? 'pending_hr' : 'pending_hod';
+}
+function swapDatesText(r){
+  if(r.mode==='self') return formatDateID(r.myDate)+' &rarr; '+formatDateID(r.toDate);
+  var peer = getEmployee(r.peerEmpId);
+  return formatDateID(r.myDate)+' &harr; '+(peer?escapeHtml(peer.name):'rekan')+' ('+formatDateID(r.peerDate)+')';
+}
+function swapShortDesc(r){
+  var d = r.mode==='self' ? (formatDateID(r.myDate)+' ke '+formatDateID(r.toDate)) : (formatDateID(r.myDate)+' dgn '+formatDateID(r.peerDate));
+  return 'tukar '+swapKindLabel(r.kind).toLowerCase()+' ('+d+')';
+}
+function swapFileBtn(r){ return (r.fileKey||r.fileUrl) ? '<button class="btn btn-ghost btn-sm" data-action="view-swap-file" data-id="'+r.id+'">Lampiran</button> ' : ''; }
+function swapRejectNoteHtml(r){
+  if(r.status!=='rejected') return '';
+  var by = r.rejectedBy==='peer' ? 'Rekan' : (r.rejectedBy==='hod' ? 'HOD' : 'HR');
+  var note = r.rejectedBy==='peer' ? r.peerNote : (r.rejectedBy==='hod' ? r.hodNote : r.hrNote);
+  return note ? '<div class="muted" style="font-size:11px;margin-top:3px;">Alasan '+by+': '+escapeHtml(note)+'</div>' : '';
+}
+function swapA4Btn(r){ return '<button class="btn btn-ghost btn-sm" data-action="view-a4-doc" data-kind="swap" data-id="'+r.id+'">Berkas A4</button> '; }
+
+function renderSwapRequestPage(){
+  var empId = SESSION.empId, me = getEmployee(empId) || {};
+  var mode = STATE.swapMode || 'peer';
+  var deptPeers = activeEmployees().filter(function(e){ return e.department===me.department && e.id!==empId; }).sort(function(a,b){ return a.name.localeCompare(b.name); });
+
+  // Konfirmasi rekan (saya jadi rekan tujuan tukar)
+  var peerPending = (DB.swapRequests||[]).filter(function(r){ return r.status==='pending_peer' && r.peerEmpId===empId; }).sort(function(a,b){ return (a.submittedAt||'').localeCompare(b.submittedAt||''); });
+  var peerCard = '';
+  if(peerPending.length){
+    var peerRows = peerPending.map(function(r){
+      var emp = getEmployee(r.empId);
+      return '<tr><td>'+escapeHtml(emp?emp.name:'-')+'</td><td>'+swapKindLabel(r.kind)+'</td><td>'+swapDatesText(r)+'</td><td>'+escapeHtml(r.reason||'-')+'</td><td>'+
+        swapFileBtn(r)+swapA4Btn(r)+
+        '<button class="btn btn-ghost btn-sm" data-action="swap-peer-approve" data-id="'+r.id+'" style="color:var(--success);">Setuju Ditukar</button> '+
+        '<button class="btn btn-ghost btn-sm" data-action="swap-peer-reject" data-id="'+r.id+'" style="color:var(--danger);">Tolak</button></td></tr>';
+    }).join('');
+    peerCard = '<div class="card card-blue"><div class="card-title">Permintaan Tukar untuk Anda</div>'+
+      '<div class="card-sub">Rekan ingin menukar shift/hari libur dengan Anda. Jika Anda setuju, pengajuan lanjut ke HOD lalu HR.</div>'+
+      '<div class="table-wrap"><table><thead><tr><th>Pemohon</th><th>Jenis</th><th>Detail Tukar</th><th>Alasan</th><th>Aksi</th></tr></thead><tbody>'+peerRows+'</tbody></table></div></div>';
+  }
+
+  // HOD: persetujuan tim
+  var hodCard = '';
+  if(SESSION.role==='hod'){
+    var teamIds = getTeamForHod(empId).map(function(e){ return e.id; });
+    var teamPending = (DB.swapRequests||[]).filter(function(r){ return r.status==='pending_hod' && r.empId!==empId && teamIds.indexOf(r.empId)!==-1; }).sort(function(a,b){ return (a.submittedAt||'').localeCompare(b.submittedAt||''); });
+    var teamRows = teamPending.map(function(r){
+      var emp = getEmployee(r.empId);
+      return '<tr><td>'+escapeHtml(emp?emp.name:'-')+'</td><td>'+swapModeLabel(r.mode)+' &middot; '+swapKindLabel(r.kind)+'</td><td>'+swapDatesText(r)+'</td><td>'+escapeHtml(r.reason||'-')+'</td><td>'+
+        swapFileBtn(r)+swapA4Btn(r)+
+        '<button class="btn btn-ghost btn-sm" data-action="swap-approve" data-id="'+r.id+'" style="color:var(--success);">Setujui</button> '+
+        '<button class="btn btn-ghost btn-sm" data-action="swap-reject" data-id="'+r.id+'" style="color:var(--danger);">Tolak</button></td></tr>';
+    }).join('');
+    hodCard = '<div class="card card-blue"><div class="card-title">Persetujuan Tukar (Tim)</div>'+
+      '<div class="card-sub">Pengajuan tukar anggota tim menunggu keputusan Anda sebagai HOD. Setelah disetujui, lanjut ke HR untuk persetujuan final.</div>'+
+      '<div class="table-wrap"><table><thead><tr><th>Nama</th><th>Mode</th><th>Detail Tukar</th><th>Alasan</th><th>Aksi</th></tr></thead><tbody>'+(teamRows||'<tr><td colspan="5" class="empty-state">Tidak ada pengajuan menunggu.</td></tr>')+'</tbody></table></div></div>';
+  }
+
+  // Riwayat saya
+  var mine = (DB.swapRequests||[]).filter(function(r){ return r.empId===empId; }).sort(function(a,b){ return (b.submittedAt||'').localeCompare(a.submittedAt||''); });
+  var mineRows = mine.map(function(r){
+    var meta = SWAP_STATUS_META[r.status] || SWAP_STATUS_META.pending_hod;
+    var cancelBtn = /pending_/.test(r.status) ? '<button class="btn btn-ghost btn-sm" data-action="cancel-swap-request" data-id="'+r.id+'" style="color:var(--danger);">Batalkan</button>' : '';
+    return '<tr><td>'+swapModeLabel(r.mode)+' &middot; '+swapKindLabel(r.kind)+'</td><td>'+swapDatesText(r)+'</td><td>'+escapeHtml(r.reason||'-')+'</td><td><span class="badge '+meta.cls+'">'+meta.label+'</span>'+swapRejectNoteHtml(r)+'</td><td>'+swapA4Btn(r)+swapFileBtn(r)+cancelBtn+'</td></tr>';
+  }).join('');
+
+  // Form
+  var modeSel = '<select id="sw_mode"><option value="peer"'+(mode==='peer'?' selected':'')+'>Tukar dengan rekan</option><option value="self"'+(mode==='self'?' selected':'')+'>Ganti sendiri (tanpa rekan)</option></select>';
+  var kindSel = '<select id="sw_kind"><option value="libur">Hari Libur</option><option value="shift">Shift</option></select>';
+  var peerBlock = mode==='peer'
+    ? ('<div class="form-row"><div class="form-group"><label>Rekan yang Ditukar</label><select id="sw_peer">'+(deptPeers.length?deptPeers.map(function(e){ return '<option value="'+e.id+'">'+escapeHtml(e.name)+' &middot; '+escapeHtml(e.position||'')+'</option>'; }).join(''):'<option value="">(tidak ada rekan di departemen)</option>')+'</select></div>'+
+        '<div class="form-group"><label>Tanggal Rekan (yang Anda ambil)</label><input type="date" id="sw_peerdate"></div></div>')
+    : ('<div class="form-group"><label>Tanggal Tujuan (pengganti)</label><input type="date" id="sw_todate"></div>');
+  var formCard = '<div class="card"><div class="card-title">Ajukan Tukar Shift / Hari Libur</div>'+
+    '<div class="card-sub">'+(mode==='peer' ? 'Alur: rekan menyetujui dulu, lalu HOD, lalu HR.' : 'Alur: HOD lalu HR.')+' Setelah disetujui final, HOD menyesuaikan jadwal tim. Alasan wajib diisi.</div>'+
+    '<div class="form-row"><div class="form-group"><label>Mode</label>'+modeSel+'</div><div class="form-group"><label>Jenis</label>'+kindSel+'</div></div>'+
+    '<div class="form-group"><label>Tanggal Anda (yang ingin '+(mode==='peer'?'ditukar':'diganti')+')</label><input type="date" id="sw_mydate"></div>'+
+    peerBlock+
+    '<div class="form-group"><label>Alasan <span style="color:var(--danger);">(wajib)</span></label><textarea id="sw_reason" rows="3" placeholder="Contoh: ada keperluan keluarga pada tanggal tersebut."></textarea></div>'+
+    '<div class="form-group"><label>Lampiran (opsional, gambar/PDF, maks 1.5MB)</label><input type="file" id="sw_file" accept="image/*,.pdf"></div>'+
+    '<button class="btn btn-primary" data-action="submit-swap-request">Ajukan</button></div>';
+  var historyCard = '<div class="card"><div class="card-title">Riwayat Pengajuan Tukar Saya</div>'+
+    '<div class="table-wrap"><table><thead><tr><th>Mode &middot; Jenis</th><th>Detail Tukar</th><th>Alasan</th><th>Status</th><th>Aksi</th></tr></thead><tbody>'+(mineRows||'<tr><td colspan="5" class="empty-state">Belum ada pengajuan tukar.</td></tr>')+'</tbody></table></div></div>';
+
+  return peerCard+hodCard+formCard+historyCard;
+}
+
+function renderSwapApprovalPage(){
+  var rank = function(s){ return s==='pending_hr'?0:(s==='pending_hod'?1:(s==='pending_peer'?2:3)); };
+  var list = (DB.swapRequests||[]).slice().sort(function(a,b){ var r=rank(a.status)-rank(b.status); return r!==0?r:(b.submittedAt||'').localeCompare(a.submittedAt||''); });
+  var rows = list.map(function(r){
+    var emp = getEmployee(r.empId), meta = SWAP_STATUS_META[r.status] || SWAP_STATUS_META.pending_hr;
+    var act = r.status==='pending_hr'
+      ? '<button class="btn btn-ghost btn-sm" data-action="swap-approve" data-id="'+r.id+'" style="color:var(--success);">Setujui</button> <button class="btn btn-ghost btn-sm" data-action="swap-reject" data-id="'+r.id+'" style="color:var(--danger);">Tolak</button>'
+      : (r.status==='pending_hod' ? '<span class="muted" style="font-size:12px;">Menunggu HOD</span>' : (r.status==='pending_peer' ? '<span class="muted" style="font-size:12px;">Menunggu rekan</span>' : ''));
+    return '<tr><td>'+escapeHtml(emp?emp.name:'-')+'</td><td>'+swapModeLabel(r.mode)+' &middot; '+swapKindLabel(r.kind)+'</td><td>'+swapDatesText(r)+'</td><td>'+escapeHtml(r.reason||'-')+'</td><td><span class="badge '+meta.cls+'">'+meta.label+'</span>'+swapRejectNoteHtml(r)+'</td><td>'+swapA4Btn(r)+swapFileBtn(r)+act+'</td></tr>';
+  }).join('');
+  var pendHr = (DB.swapRequests||[]).filter(function(r){ return r.status==='pending_hr'; }).length;
+  return '<div class="card card-blue"><div class="card-title">Pengajuan Tukar Shift / Hari Libur</div>'+
+    '<div class="card-sub">'+pendHr+' pengajuan menunggu persetujuan final HR. Catatan: persetujuan ini bersifat otorisasi — HOD menyesuaikan jadwal tim setelah disetujui.</div>'+
+    '<div class="table-wrap"><table><thead><tr><th>Nama</th><th>Mode &middot; Jenis</th><th>Detail Tukar</th><th>Alasan</th><th>Status</th><th>Aksi</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6" class="empty-state">Belum ada pengajuan tukar.</td></tr>')+'</tbody></table></div></div>';
+}
+
+function swapRejectModalHtml(reqId){
+  return '<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1"><h3>Tolak Pengajuan Tukar</h3>'+
+    '<div class="form-group"><label>Alasan (opsional, terlihat oleh pemohon)</label><textarea id="swapRejectNote" rows="3"></textarea></div>'+
+    '<div class="modal-actions"><button class="btn btn-secondary" data-action="close-modal">Batal</button>'+
+    '<button class="btn btn-danger" data-action="confirm-swap-reject" data-id="'+reqId+'">Tolak Pengajuan</button></div></div></div>';
 }
 
 /* ---------------------------- RENDER: LEMBUR / OVERTIME ---------------------------- */
@@ -9843,7 +9997,7 @@ function bannerTapInfo(b){
 function bannerTargetView(view){
   var role = SESSION.role, map = {};
   if(role==='hod') map = {'my-schedule':'schedule'};
-  if(role==='hr') map = {'leave-request':'leave-approval','overtime-request':'overtime-approval','form-request':'form-approval','my-schedule':'schedule-approval','my-profile':'hr-profile','my-payslip':'payroll','checkin':'attendance'};
+  if(role==='hr') map = {'leave-request':'leave-approval','overtime-request':'overtime-approval','swap-request':'swap-approval','form-request':'form-approval','my-schedule':'schedule-approval','my-profile':'hr-profile','my-payslip':'payroll','checkin':'attendance'};
   var v = map[view] || view;
   var ok = (navItemsFor(role)||[]).some(function(it){ return it.v===v; }) && !staffBlockedView(v);
   return ok ? v : null;
@@ -14281,7 +14435,7 @@ function mergeLiveData(remote){
     DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.createdAt || ''; });
   });
   /* pengajuan & KPI: gabungkan antar perangkat supaya pengajuan/keputusan tidak hilang tertimpa */
-  ['leaveRequests','overtimeRequests','formRequests','kpiRecords'].forEach(function(k){
+  ['leaveRequests','swapRequests','overtimeRequests','formRequests','kpiRecords'].forEach(function(k){
     DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.decidedAt || x.hrDecisionAt || x.submittedAt || x.createdAt || ''; });
   });
   /* karyawan: gabungkan tambah/ubah antar perangkat; penghapusan (tombstone) ikut tersebar & tidak hidup kembali */
@@ -18033,6 +18187,121 @@ document.addEventListener('click', function(e){
       addNotification({type:'emp', empId:rjReq.empId}, 'Pengajuan '+rjReq.type+' Anda ('+rjDateTxt+') ditolak '+(rjBy==='hod'?'HOD':'HR')+'.'+(rjNote?' Alasan: '+rjNote:''), 'leave-request');
       saveDB().then(function(){ closeModal(); toast('Pengajuan ditolak.'); render(); });
     }
+  } else if(action==='submit-swap-request'){
+    var swMode = (document.getElementById('sw_mode')||{}).value || 'peer';
+    var swKind = (document.getElementById('sw_kind')||{}).value || 'libur';
+    var swMy = (document.getElementById('sw_mydate')||{}).value;
+    var swReason = ((document.getElementById('sw_reason')||{}).value||'').trim();
+    if(!swMy){ toast('Isi tanggal Anda.'); return; }
+    if(!swReason){ toast('Alasan wajib diisi.'); return; }
+    var swPeerId=null, swPeerDate=null, swToDate=null;
+    if(swMode==='peer'){
+      swPeerId = (document.getElementById('sw_peer')||{}).value;
+      swPeerDate = (document.getElementById('sw_peerdate')||{}).value;
+      if(!swPeerId){ toast('Pilih rekan untuk ditukar.'); return; }
+      if(!swPeerDate){ toast('Isi tanggal rekan.'); return; }
+      if(swPeerId===SESSION.empId){ toast('Rekan tidak boleh diri sendiri.'); return; }
+    } else {
+      swToDate = (document.getElementById('sw_todate')||{}).value;
+      if(!swToDate){ toast('Isi tanggal tujuan.'); return; }
+      if(swToDate===swMy){ toast('Tanggal tujuan harus berbeda dari tanggal asal.'); return; }
+    }
+    var swFileInput = document.getElementById('sw_file');
+    var swFile = swFileInput && swFileInput.files[0];
+    var swId = uid('SW');
+    var swFinish = function(fileRef, fileName, fileType){
+      var initStatus = swMode==='peer' ? 'pending_peer' : swapPostPeerStatus(SESSION.empId);
+      DB.swapRequests = DB.swapRequests || [];
+      DB.swapRequests.push({
+        id:swId, empId:SESSION.empId, mode:swMode, kind:swKind,
+        myDate:swMy, peerEmpId:swPeerId, peerDate:swPeerDate, toDate:swToDate,
+        reason:swReason, fileName:fileName||null, fileType:fileType||null,
+        fileKey:fileRef?fileRef.key:null, fileUrl:fileRef?fileRef.url:null,
+        status:initStatus, submittedAt:new Date().toISOString(), updatedAt:new Date().toISOString()
+      });
+      var swR = DB.swapRequests[DB.swapRequests.length-1];
+      var meEmp = getEmployee(SESSION.empId);
+      logActivity('Mengajukan '+swapShortDesc(swR)+'.');
+      if(initStatus==='pending_peer'){
+        addNotification({type:'emp', empId:swPeerId}, (meEmp?meEmp.name:'Rekan')+' ingin menukar '+swapKindLabel(swKind).toLowerCase()+' dengan Anda — perlu konfirmasi.', 'swap-request');
+        toast('Terkirim, menunggu konfirmasi rekan.');
+      } else if(initStatus==='pending_hod'){
+        getDepartmentHods((meEmp||{}).department).forEach(function(hid){ if(hid!==SESSION.empId) addNotification({type:'emp', empId:hid}, (meEmp?meEmp.name:'Karyawan')+' mengajukan '+swapShortDesc(swR)+' — perlu persetujuan Anda.', 'swap-request'); });
+        toast('Terkirim, menunggu persetujuan HOD.');
+      } else {
+        addNotification({type:'hr'}, (meEmp?meEmp.name:'Karyawan')+' mengajukan '+swapShortDesc(swR)+'.', 'swap-approval');
+        toast('Terkirim, menunggu persetujuan HR.');
+      }
+      saveDB().then(function(){ render(); }).catch(function(){ toast('Gagal mengirim, coba lagi.'); });
+    };
+    if(swFile){
+      if(swFile.size > 1.5*1024*1024){ toast('Ukuran file maksimal 1.5MB.'); return; }
+      toast('Mengunggah lampiran...');
+      var swProc = (swFile.type && swFile.type.indexOf('image/')===0) ? compressImageFile(swFile,1000,0.7) : readFileAsDataURL(swFile);
+      swProc.then(function(dataUrl){ return uploadAttachment('swap_'+swId+'_'+swFile.name.replace(/[^a-zA-Z0-9._-]/g,'_'), dataUrl, swFile.type); })
+        .then(function(fileRef){ swFinish(fileRef, swFile.name, swFile.type); })
+        .catch(function(err){ console.error(err); toast('Gagal memproses/mengunggah lampiran.'); });
+    } else { swFinish(null,null,null); }
+  } else if(action==='cancel-swap-request'){
+    var swcId = el.getAttribute('data-id');
+    var swcIdx = (DB.swapRequests||[]).findIndex(function(r){ return r.id===swcId && r.empId===SESSION.empId && /pending_/.test(r.status); });
+    if(swcIdx!==-1){ DB.swapRequests.splice(swcIdx,1); logActivity('Membatalkan pengajuan tukar sendiri.'); saveDB().then(function(){ toast('Pengajuan dibatalkan.'); render(); }); }
+  } else if(action==='view-swap-file'){
+    var vsf = swapFindById(el.getAttribute('data-id'));
+    if(!vsf || (!vsf.fileKey && !vsf.fileUrl)) return;
+    openModal('<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1"><h3>Lampiran</h3><div class="empty-state">Memuat file...</div></div></div>');
+    resolveAttachmentSrc(vsf.fileKey, vsf.fileUrl).then(function(dataUrl){
+      if(!dataUrl){ openModal('<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1"><h3>Lampiran</h3><div class="empty-state">File tidak ditemukan.</div><div class="modal-actions"><button class="btn btn-secondary" data-action="close-modal">Tutup</button></div></div></div>'); return; }
+      var isImg = vsf.fileType && vsf.fileType.indexOf('image/')===0;
+      var body = isImg ? '<img src="'+dataUrl+'" style="max-width:100%;border-radius:16px;">' : '<a class="btn btn-primary" href="'+dataUrl+'" download="'+escapeHtml(vsf.fileName||'lampiran')+'">Unduh '+escapeHtml(vsf.fileName||'File')+'</a>';
+      openModal('<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1"><h3>Lampiran &mdash; '+escapeHtml(vsf.fileName||'')+'</h3>'+body+'<div class="modal-actions"><button class="btn btn-secondary" data-action="close-modal">Tutup</button></div></div></div>');
+    }).catch(function(){ toast('Gagal memuat lampiran.'); });
+  } else if(action==='swap-peer-approve'){
+    var spa = swapFindById(el.getAttribute('data-id'));
+    if(spa && spa.status==='pending_peer' && spa.peerEmpId===SESSION.empId){
+      spa.status = swapPostPeerStatus(spa.empId);
+      spa.peerDecisionAt = new Date().toISOString(); spa.updatedAt = spa.peerDecisionAt;
+      var spaEmp = getEmployee(spa.empId);
+      logActivity('Menyetujui (rekan) '+swapShortDesc(spa)+' milik "'+(spaEmp?spaEmp.name:'-')+'".');
+      if(spa.status==='pending_hod'){ getDepartmentHods((spaEmp||{}).department).forEach(function(hid){ if(hid!==spa.empId) addNotification({type:'emp', empId:hid}, (spaEmp?spaEmp.name:'Karyawan')+' — '+swapShortDesc(spa)+' sudah disetujui rekan, perlu persetujuan Anda.', 'swap-request'); }); }
+      else { addNotification({type:'hr'}, (spaEmp?spaEmp.name:'Karyawan')+' — '+swapShortDesc(spa)+' sudah disetujui rekan.', 'swap-approval'); }
+      addNotification({type:'emp', empId:spa.empId}, 'Rekan menyetujui '+swapShortDesc(spa)+'. Lanjut ke '+(spa.status==='pending_hod'?'HOD':'HR')+'.', 'swap-request');
+      saveDB().then(function(){ toast('Anda setuju ditukar. Diteruskan ke '+(spa.status==='pending_hod'?'HOD':'HR')+'.'); render(); });
+    }
+  } else if(action==='swap-approve'){
+    var sap = swapFindById(el.getAttribute('data-id'));
+    if(sap){
+      var sapEmp = getEmployee(sap.empId);
+      if(sap.status==='pending_hod'){
+        sap.status='pending_hr'; sap.hodBy=SESSION.empId||null; sap.hodDecisionAt=new Date().toISOString(); sap.updatedAt=sap.hodDecisionAt;
+        logActivity('Menyetujui (HOD) '+swapShortDesc(sap)+' milik "'+(sapEmp?sapEmp.name:'-')+'".');
+        addNotification({type:'hr'}, (sapEmp?sapEmp.name:'Karyawan')+' — '+swapShortDesc(sap)+' disetujui HOD, menunggu final HR.', 'swap-approval');
+        addNotification({type:'emp', empId:sap.empId}, swapShortDesc(sap)+' disetujui HOD, menunggu HR.', 'swap-request');
+        saveDB().then(function(){ toast('Disetujui, diteruskan ke HR.'); render(); });
+      } else if(sap.status==='pending_hr'){
+        sap.status='approved'; sap.hrBy=(hrProfileTarget()&&hrProfileTarget().name)||'HR Admin'; sap.hrAccountId=SESSION.hrAccountId||null; sap.hrAsEmpId=SESSION.asEmpId||null; sap.hrDecisionAt=new Date().toISOString(); sap.updatedAt=sap.hrDecisionAt;
+        logActivity('Menyetujui final (HR) '+swapShortDesc(sap)+' milik "'+(sapEmp?sapEmp.name:'-')+'".');
+        addNotification({type:'emp', empId:sap.empId}, swapShortDesc(sap)+' disetujui. Jadwal akan disesuaikan HOD.', 'swap-request');
+        if(sap.mode==='peer' && sap.peerEmpId) addNotification({type:'emp', empId:sap.peerEmpId}, 'Tukar dengan '+(sapEmp?sapEmp.name:'rekan')+' telah disetujui.', 'swap-request');
+        saveDB().then(function(){ toast('Pengajuan tukar disetujui.'); render(); });
+      }
+    }
+  } else if(action==='swap-peer-reject' || action==='swap-reject'){
+    openModal(swapRejectModalHtml(el.getAttribute('data-id')));
+  } else if(action==='confirm-swap-reject'){
+    var srj = swapFindById(el.getAttribute('data-id'));
+    if(srj){
+      var srjNote = ((document.getElementById('swapRejectNote')||{}).value||'').trim();
+      var srjEmp = getEmployee(srj.empId);
+      var srjBy = srj.status==='pending_peer' ? 'peer' : (srj.status==='pending_hod' ? 'hod' : 'hr');
+      srj.status='rejected'; srj.rejectedBy=srjBy; srj.updatedAt=new Date().toISOString();
+      if(srjBy==='peer'){ srj.peerNote=srjNote; srj.peerDecisionAt=new Date().toISOString(); }
+      else if(srjBy==='hod'){ srj.hodBy=SESSION.empId||null; srj.hodNote=srjNote; srj.hodDecisionAt=new Date().toISOString(); }
+      else { srj.hrBy=(hrProfileTarget()&&hrProfileTarget().name)||'HR Admin'; srj.hrAccountId=SESSION.hrAccountId||null; srj.hrNote=srjNote; srj.hrDecisionAt=new Date().toISOString(); }
+      logActivity('Menolak ('+srjBy+') '+swapShortDesc(srj)+' milik "'+(srjEmp?srjEmp.name:'-')+'".');
+      addNotification({type:'emp', empId:srj.empId}, swapShortDesc(srj)+' ditolak '+(srjBy==='peer'?'rekan':(srjBy==='hod'?'HOD':'HR'))+'.'+(srjNote?' Alasan: '+srjNote:''), 'swap-request');
+      saveDB().then(function(){ closeModal(); toast('Pengajuan ditolak.'); render(); });
+    }
   } else if(action==='submit-overtime-request'){
     var otDate = document.getElementById('ot_date').value;
     var otStart = document.getElementById('ot_start').value;
@@ -19129,6 +19398,11 @@ document.addEventListener('change', function(e){
   }
   if(t.id === 'employeeFilterType'){
     STATE.employeeFilterType = t.value;
+    render();
+    return;
+  }
+  if(t.id === 'sw_mode'){
+    STATE.swapMode = t.value;
     render();
     return;
   }
