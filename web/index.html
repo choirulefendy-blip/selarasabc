@@ -2520,6 +2520,8 @@ function canEditKpiRecord(record){
 /* ---------- Verifikasi identitas saat absen: biometrik perangkat, cadangan kode email ---------- */
 var CKV_LABEL = {biometric:'Sidik jari / Face ID', email:'Kode email', none:'Tanpa verifikasi'};
 function attVerifyOn(){ return !(DB && DB.settings && DB.settings.attVerify===false); }
+function attVerifyRequiredFor(emp){ return attVerifyOn() && !(emp && emp.attExempt); }
+function fakeGpsDetectOn(){ return !(DB && DB.settings && DB.settings.fakeGpsDetect===false); }
 function nativeBio(){ try{ return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null; }catch(e){ return null; } }
 function bioAvailable(){
   var nb = nativeBio();
@@ -3522,6 +3524,28 @@ function getLocationOnce(){
   });
 }
 
+function geoIsNative(){ try{ return /\[native code\]/.test(String(navigator.geolocation.getCurrentPosition)); }catch(e){ return true; } }
+function getLocationRaw(opts){
+  return new Promise(function(resolve){
+    if(!navigator.geolocation){ resolve(null); return; }
+    navigator.geolocation.getCurrentPosition(function(pos){ resolve(pos); }, function(){ resolve(null); }, opts||{enableHighAccuracy:true, timeout:10000, maximumAge:0});
+  });
+}
+/* Deteksi Fake GPS best-effort tanpa plugin native. 'strong' = hampir pasti palsu
+   (API lokasi dioverride / perangkat menandai mock) -> blokir. Sinyal lemah >=2 -> tandai. */
+function detectFakeGps(pos, pos2){
+  var reasons=[], strong=false;
+  if(!geoIsNative()){ reasons.push('API lokasi dimodifikasi (kemungkinan pemalsu GPS)'); strong=true; }
+  if(pos && pos.coords){
+    var c=pos.coords;
+    if(c.mocked===true || pos.mocked===true){ reasons.push('Perangkat menandai lokasi tiruan (mock)'); strong=true; }
+    if(c.accuracy===0){ reasons.push('Akurasi 0 m (tidak wajar)'); }
+    if(c.altitude==null && c.speed==null && c.heading==null && c.altitudeAccuracy==null){ reasons.push('Data sensor GPS kosong (altitude/kecepatan)'); }
+    if(pos2 && pos2.coords && pos2.coords.latitude===c.latitude && pos2.coords.longitude===c.longitude && pos2.coords.accuracy===c.accuracy){ reasons.push('Koordinat persis sama antar pembacaan (statis)'); }
+    var ts=pos.timestamp||0; if(ts && Math.abs(Date.now()-ts)>120000){ reasons.push('Stempel waktu lokasi tidak sinkron'); }
+  }
+  return {suspected: strong || reasons.length>=2, strong:strong, reasons:reasons};
+}
 function haversineMeters(lat1, lng1, lat2, lng2){
   var R = 6371000;
   var toRad = function(d){ return d*Math.PI/180; };
@@ -5658,6 +5682,7 @@ function employeeModalHtml(emp){
         '<div class="form-group"><label>Jatah cuti / periode (hari)</label><input type="number" min="0" id="f_leaveQuota" value="'+(e.leaveQuota!=null && e.leaveQuota!=='' ? e.leaveQuota : '')+'" placeholder="'+leaveQuotaDefault()+' (bawaan)"></div>'+
       '</div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_active" '+(e.active!==false?'checked':'')+'><label for="f_active">Status Aktif</label></div>'+
+      '<div class="checkbox-row"><input type="checkbox" id="f_attExempt" '+(e.attExempt?'checked':'')+'><label for="f_attExempt">Boleh absen langsung tanpa verifikasi sidik jari / Face ID / email</label></div>'+
       '<div class="modal-actions">'+
         '<button class="btn btn-secondary" data-action="close-modal">Batal</button>'+
         '<button class="btn btn-primary" data-action="save-employee" data-id="'+(emp?emp.id:'')+'">Simpan</button>'+
@@ -6946,6 +6971,7 @@ function renderSettingsPage(){
     '<div class="form-row"><div class="form-group"><label>Jatah Cuti Tahunan (hari / periode)</label><input type="number" min="0" id="s_leaveQuota" value="'+leaveQuotaDefault()+'"></div>'+
       '<div class="form-group"><label>Periode cuti mulai (bulan perpanjangan kontrak)</label><select id="s_leaveMonth">'+MONTHS_ID.map(function(mn, i){ return '<option value="'+(i+1)+'"'+(leaveResetMonth()===i+1?' selected':'')+'>'+mn+'</option>'; }).join('')+'</select></div></div>'+
     '<div class="checkbox-row"><input type="checkbox" id="s_attVerify"'+(attVerifyOn()?' checked':'')+'><label for="s_attVerify">Wajib verifikasi identitas saat absen (sidik jari / Face ID, atau kode email)</label></div>'+
+    '<div class="checkbox-row"><input type="checkbox" id="s_fakeGpsDetect"'+(fakeGpsDetectOn()?' checked':'')+'><label for="s_fakeGpsDetect">Deteksi Fake GPS saat absen (blokir pemalsu lokasi yang terdeteksi kuat, tandai yang mencurigakan ke HR)</label></div>'+
     '<div class="checkbox-row"><input type="checkbox" id="s_approveVerify"'+(approvalVerifyOn()?' checked':'')+'><label for="s_approveVerify">Wajib verifikasi identitas sebelum menyetujui/menolak pengajuan</label></div>'+
     '<div class="checkbox-row"><input type="checkbox" id="s_deviceLimit"'+(deviceLimitOn()?' checked':'')+'><label for="s_deviceLimit">Batasi perangkat karyawan (maks 1 HP + 1 PC/browser; perangkat baru perlu persetujuan HR)</label></div>'+
     '<div class="checkbox-row"><input type="checkbox" id="s_forceUpdate"'+(forceUpdateOn()?' checked':'')+'><label for="s_forceUpdate">Wajibkan karyawan memperbarui aplikasi Android (blokir versi lama)</label></div>'+
@@ -7323,10 +7349,14 @@ function renderCheckinPage(){
 
   if(CHECKIN_DRAFT.locationStatus === 'idle'){
     CHECKIN_DRAFT.locationStatus = 'loading';
-    getLocationOnce().then(function(loc){
-      CHECKIN_DRAFT.location = loc;
-      CHECKIN_DRAFT.locationStatus = loc ? 'ok' : 'unavailable';
-      render();
+    getLocationRaw().then(function(pos){
+      if(!pos){ CHECKIN_DRAFT.location = null; CHECKIN_DRAFT.mock = null; CHECKIN_DRAFT.locationStatus = 'unavailable'; render(); return; }
+      getLocationRaw({enableHighAccuracy:true, timeout:6000, maximumAge:0}).then(function(pos2){
+        CHECKIN_DRAFT.location = {lat:pos.coords.latitude, lng:pos.coords.longitude, accuracy:pos.coords.accuracy};
+        CHECKIN_DRAFT.mock = fakeGpsDetectOn() ? detectFakeGps(pos, pos2) : null;
+        CHECKIN_DRAFT.locationStatus = 'ok';
+        render();
+      });
     });
   }
 
@@ -7343,6 +7373,9 @@ function renderCheckinPage(){
       '<div class="geo-match-title">'+(geoMatch.withinRange ? '&#10003; Dalam jangkauan &mdash; '+escapeHtml(geoMatch.name) : '&#9888; Di luar jangkauan &mdash; terdekat '+escapeHtml(geoMatch.name)+' ('+geoMatch.distance+' m)')+'</div>'+
       '<div class="geo-match-address">'+escapeHtml(geoMatch.address)+'</div>'+
     '</div>';
+  }
+  if(CHECKIN_DRAFT.mock && CHECKIN_DRAFT.mock.suspected){
+    geoMatchHtml = geoMatchHtml + '<div class="geo-match-box geo-warn" style="margin-top:8px;"><div class="geo-match-title">&#9888; Indikasi Fake GPS terdeteksi</div><div class="geo-match-address">'+escapeHtml(CHECKIN_DRAFT.mock.reasons.join('; '))+(CHECKIN_DRAFT.mock.strong?' &mdash; absen diblokir sampai aplikasi pemalsu lokasi dimatikan.':' &mdash; absen tetap dikirim namun ditandai &amp; dilaporkan ke HR.')+'</div></div>';
   }
 
   var summaryCard = ''+
@@ -10979,6 +11012,7 @@ function renderTodayAlertsCard(){
     if(m.lateMinutes>0) flags.push('<span class="badge badge-warning">Telat '+m.lateMinutes+' mnt</span>');
     var g = m.att.checkInGeo;
     if(g && !g.withinRange) flags.push('<span class="badge badge-danger">Di luar jangkauan ('+g.distance+' m dari '+escapeHtml(g.name)+')</span>');
+    if(m.att.checkInMock || m.att.checkOutMock) flags.push('<span class="badge badge-danger">&#9888; Indikasi Fake GPS</span>');
     if(!flags.length) return;
     rows.push('<div class="alert-row"><div><strong>'+escapeHtml(e.name)+'</strong> <span class="muted">&middot; masuk '+m.att.checkIn+'</span></div><div class="alert-flags">'+flags.join('')+'</div></div>');
   });
@@ -17703,7 +17737,8 @@ document.addEventListener('click', function(e){
       bpjsKesNo:(document.getElementById('f_bpjsKesNo').value||'').replace(/[^0-9]/g,'').slice(0,20),
       contractUntil:document.getElementById('f_contractUntil').value || '',
       leaveQuota:document.getElementById('f_leaveQuota').value==='' ? null : Math.max(0, +document.getElementById('f_leaveQuota').value||0),
-      active:document.getElementById('f_active').checked
+      active:document.getElementById('f_active').checked,
+      attExempt:(document.getElementById('f_attExempt') ? document.getElementById('f_attExempt').checked : (id&&getEmployee(id)&&getEmployee(id).attExempt)||false)
     };
     data.updatedAt = new Date().toISOString();
     var fPass = document.getElementById('f_password').value;
@@ -18791,7 +18826,8 @@ document.addEventListener('click', function(e){
     var empIdCk = SESSION.empId;
     var rkLines = ckType==='out' ? ckrkEntries() : [];
     if(ckType==='out' && !rkLines.length && !rekapTodayEntries(empIdCk).length){ toast('Tulis Rekap Kerja hari ini dulu sebelum absen pulang.'); return; }
-    if(attVerifyOn() && !(CHECKIN_DRAFT.verified && CHECKIN_DRAFT.verified.type===ckType)){ ckvStart(ckType); return; }
+    if(fakeGpsDetectOn() && CHECKIN_DRAFT.mock && CHECKIN_DRAFT.mock.strong){ toast('Absen diblokir: terdeteksi Fake GPS. Matikan aplikasi pemalsu lokasi lalu coba lagi.'); return; }
+    if(attVerifyRequiredFor(getEmployee(SESSION.empId)) && !(CHECKIN_DRAFT.verified && CHECKIN_DRAFT.verified.type===ckType)){ ckvStart(ckType); return; }
     var draftVerify = CHECKIN_DRAFT.verified ? CHECKIN_DRAFT.verified.method : null;
     var nowCk = new Date();
     var ymCk = nowCk.getFullYear()+'-'+pad2(nowCk.getMonth()+1);
@@ -18800,6 +18836,7 @@ document.addEventListener('click', function(e){
     var photoPath = 'photo_'+empIdCk+'_'+ymCk+'_'+dayCk+'_'+ckType+'_'+Date.now()+'.jpg';
     var draftPhoto = CHECKIN_DRAFT.photoDataUrl;
     var draftLoc = CHECKIN_DRAFT.location;
+    var draftMock = (CHECKIN_DRAFT.mock && CHECKIN_DRAFT.mock.suspected) ? {reasons:CHECKIN_DRAFT.mock.reasons, strong:CHECKIN_DRAFT.mock.strong} : null;
     var draftCondition = CHECKIN_DRAFT.condition;
     var draftGeoMatch = draftLoc ? matchOfficeLocation(draftLoc) : null;
     toast('Mengunggah bukti absen...');
@@ -18812,6 +18849,7 @@ document.addEventListener('click', function(e){
         rec.checkInPhotoKey = result.key; rec.checkInPhotoUrl = result.url;
         rec.condition = draftCondition;
         rec.checkInGeo = draftGeoMatch;
+        rec.checkInMock = draftMock;
         if(draftVerify) rec.checkInVerify = draftVerify;
       } else {
         if(draftVerify) rec.checkOutVerify = draftVerify;
@@ -18823,9 +18861,11 @@ document.addEventListener('click', function(e){
         rec.rekapCount = rkAll.length;
         rec.checkOutNote = rkAll.length ? 'Rekap Kerja ('+rkAll.length+'): '+rkAll.slice(0,12).map(function(t){ return t.title; }).reverse().join('; ') : null;
         rec.checkOutGeo = draftGeoMatch;
+        rec.checkOutMock = draftMock;
       }
       rec.source = 'self';
       DB.attendance[ymCk][empIdCk][dayCk] = rec;
+      if(draftMock){ var meCkEmp = getEmployee(empIdCk); addNotification({type:'hr'}, (meCkEmp?meCkEmp.name:'Karyawan')+' absen '+(ckType==='in'?'masuk':'pulang')+' dengan indikasi Fake GPS: '+draftMock.reasons.join('; ')+'.', 'attendance'); logActivity('Indikasi Fake GPS pada absen '+(meCkEmp?meCkEmp.name:empIdCk)+'.'); }
       return attSaveVerified(ymCk, empIdCk, dayCk, ckType).then(function(okSaved){
         if(!okSaved) throw new Error('absen-belum-tersimpan');
         raiseAttendanceAlerts(empIdCk, ymCk, dayCk, ckType, timeCk, draftLoc, draftGeoMatch);
@@ -18856,7 +18896,9 @@ document.addEventListener('click', function(e){
         var time = r.type==='in' ? rec2.checkIn : rec2.checkOut;
         var geo = r.type==='in' ? rec2.checkInGeo : rec2.checkOutGeo;
         var vrf = r.type==='in' ? rec2.checkInVerify : rec2.checkOutVerify;
+        var mk = r.type==='in' ? rec2.checkInMock : rec2.checkOutMock;
         var vrfHtml = vrf ? '<div class="muted" style="font-size:12.5px;margin-top:6px;">Verifikasi: <b>'+escapeHtml(CKV_LABEL[vrf]||vrf)+'</b></div>' : '';
+        vrfHtml += mk ? '<div class="geo-match-box geo-warn" style="margin-top:8px;"><div class="geo-match-title">&#9888; Indikasi Fake GPS</div><div class="geo-match-address">'+escapeHtml((mk.reasons||[]).join('; '))+'</div></div>' : '';
         var geoHtml = vrfHtml + (geo ? '<div class="geo-match-box '+(geo.withinRange?'geo-ok':'geo-warn')+'" style="margin-top:8px;">'+
           '<div class="geo-match-title">'+(geo.withinRange ? '&#10003; Dalam jangkauan &mdash; '+escapeHtml(geo.name) : '&#9888; Di luar jangkauan &mdash; terdekat '+escapeHtml(geo.name)+' ('+geo.distance+' m)')+'</div>'+
           '<div class="geo-match-address">'+escapeHtml(geo.address)+'</div>'+
@@ -19150,6 +19192,7 @@ document.addEventListener('click', function(e){
     DB.settings.lateDeductionCap = Number(document.getElementById('s_cap').value)||0;
     if(document.getElementById('s_leaveQuota')){ DB.settings.leaveQuotaDays = Math.max(0, Number(document.getElementById('s_leaveQuota').value)||0); DB.settings.leaveResetMonth = Number(document.getElementById('s_leaveMonth').value)||6; }
     if(document.getElementById('s_attVerify')) DB.settings.attVerify = document.getElementById('s_attVerify').checked;
+    if(document.getElementById('s_fakeGpsDetect')) DB.settings.fakeGpsDetect = document.getElementById('s_fakeGpsDetect').checked;
     if(document.getElementById('s_approveVerify')) DB.settings.approveVerify = document.getElementById('s_approveVerify').checked;
     if(document.getElementById('s_deviceLimit')) DB.settings.deviceLimit = document.getElementById('s_deviceLimit').checked;
     if(document.getElementById('s_forceUpdate')) DB.settings.forceUpdate = document.getElementById('s_forceUpdate').checked;
