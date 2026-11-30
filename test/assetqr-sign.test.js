@@ -50,7 +50,7 @@ function click(w,sel){ var el=typeof sel==='string'?w.document.querySelector(sel
   w.location.hash='#ttd/'+sig.id; w.SESSION={}; w.render(); await sleep(20);
   var vTxt=d.getElementById('app').textContent;
   ok(w.assetPublicRoute().type==='sign', 'route verifikasi tanda tangan terdeteksi');
-  ok(/Tanda Tangan Sah/.test(vTxt) && /BUDI SANTOSO/.test(vTxt) && /diaudit secara digital/.test(vTxt), 'verifikasi menampilkan nama + pernyataan sah & teraudit Selaras');
+  ok(/Tanda Tangan Sah/.test(vTxt) && /BUDI SANTOSO/.test(vTxt) && /DIAUDIT secara otomatis/.test(vTxt), 'verifikasi menampilkan nama + pernyataan sah & teraudit Selaras');
   ok(/Menerima 1 unit/.test(vTxt) && new RegExp(w.sgVerifyCode(sig.id)).test(vTxt), 'verifikasi memuat keterangan & kode verifikasi');
   // id palsu
   w.location.hash='#ttd/PALSU123'; w.render(); await sleep(20);
