@@ -11289,7 +11289,9 @@ function fcmUnregister(){
 }
 function openLinkFromHash(){
   var h = String(location.hash||'').replace(/^#/, '');
-  if(!h || !SESSION.role) return;
+  if(!h) return;
+  if(/^(aset|ttd|rekrut)\//.test(h)) return; /* route publik (kartu aset/verifikasi TTD/rekrut): biarkan render() yang menangani, jangan hapus hash */
+  if(!SESSION.role) return;
   var items = navItemsFor(SESSION.role).map(function(it){ return it.v; });
   if(items.indexOf(h)!==-1){ STATE.view = h; STATE.notifPanelOpen = false; }
   try{ history.replaceState(history.state, '', location.pathname + location.search); }catch(e){}
