@@ -25,13 +25,14 @@ function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
   w.saveDB = function(){ return Promise.resolve(); };
   var toasts = []; w.toast = function(m){ toasts.push(m); };
   var t = w.todayParts(), ym = t.ym;
+  var a = (t.day<=10)?20:2, b = a+1, c = a+2; /* hari fixture yang dijamin != hari ini (hindari tabrakan kalender) */
   w.DB.employees = [
     {id:'S1', empCode:'S1', name:'Sari Ayu', username:'sari', department:'Marketing', position:'Content Creator', properties:['Briggs Inn'], active:true, joinDate:'2024-03-01'},
     {id:'S2', empCode:'S2', name:'Budi Dua', username:'budi', department:'Marketing', position:'Designer', properties:['Briggs Inn'], active:true},
     {id:'H1', empCode:'H1', name:'Hana HOD', username:'hana', department:'Marketing', position:'Manager', properties:['ABC Group'], active:true}];
   w.DB.departmentHods = {Marketing:['H1']};
   w.DB.schedules[ym] = {S1:{}, S2:{}, H1:{}}; w.DB.schedules[ym].S1[t.day] = {type:'kerja', start:'08:00', end:'17:00'};
-  w.DB.schedules[ym].S1[1] = {type:'libur'};
+  w.DB.schedules[ym].S1[a] = {type:'libur'};
   w.DB.leaveRequests = [{id:'L1', empId:'S1', type:'Cuti Tahunan', startDate:ym+'-20', endDate:ym+'-20', status:'pending_hod'}];
 
   console.log('\n[Belum aktif]');
@@ -102,15 +103,15 @@ function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
   w.STATE.view = 'schedule'; w.render();
   var sb = d.querySelector('[data-action="ai-schedule"]');
   ok(!!sb, 'tombol Saran Jadwal AI di Atur Jadwal Tim');
-  reply = function(b){ return {ok:true, model:'m', used:5, limit:25, text:JSON.stringify({catatan:'Libur disebar merata.', jadwal:{S1:{'1':'09:00-18:00','2':'08:00-17:00','3':'L'}, S2:{'2':'L','3':'8:00-17:00'}, X9:{'2':'L'}}})}; };
+  reply = function(bd){ var j={}; j[a]='09:00-18:00'; j[b]='08:00-17:00'; j[c]='L'; var j2={}; j2[b]='L'; j2[c]='8:00-17:00'; var jx={}; jx[b]='L'; return {ok:true, model:'m', used:5, limit:25, text:JSON.stringify({catatan:'Libur disebar merata.', jadwal:{S1:j, S2:j2, X9:jx}})}; };
   sb.dispatchEvent(new w.MouseEvent('click', {bubbles:true})); await sleep(50);
   var cb = calls[calls.length-1].body;
-  ok(cb.task==='jadwal' && /S1 \| Sari Ayu/.test(cb.context) && /Sudah terisi bulan ini \(jangan diubah\): 1=libur/.test(cb.context), 'konteks: anggota tim, pola bulan lalu, tanggal yang sudah terisi');
+  ok(cb.task==='jadwal' && /S1 \| Sari Ayu/.test(cb.context) && /Sudah terisi bulan ini/.test(cb.context) && new RegExp('\\b'+a+'=libur').test(cb.context), 'konteks: anggota tim, pola bulan lalu, tanggal yang sudah terisi');
   var P = w.STATE.aiSchedPlan;
-  ok(P && P.count===4 && !P.plan.S1[1] && P.plan.S1[2].start==='08:00' && P.plan.S2[3].start==='08:00' && !P.plan.X9, 'hanya tanggal kosong & anggota tim yang diambil (hari terisi tidak ditimpa)');
+  ok(P && P.count===4 && !P.plan.S1[a] && P.plan.S1[b].start==='08:00' && P.plan.S2[c].start==='08:00' && !P.plan.X9, 'hanya tanggal kosong & anggota tim yang diambil (hari terisi tidak ditimpa)');
   ok(!!d.querySelector('.ai-sched') && /Libur disebar merata/.test(d.getElementById('modalRoot').textContent), 'pratinjau jadwal sebelum diterapkan');
   d.querySelector('[data-action="ai-schedule-apply"]').dispatchEvent(new w.MouseEvent('click', {bubbles:true})); await sleep(30);
-  ok(w.DB.schedules[ym].S1[1].type==='libur' && w.DB.schedules[ym].S1[2].type==='kerja' && w.DB.schedules[ym].S2[2].type==='libur', 'jadwal diterapkan; yang sudah ada tetap');
+  ok(w.DB.schedules[ym].S1[a].type==='libur' && w.DB.schedules[ym].S1[b].type==='kerja' && w.DB.schedules[ym].S2[b].type==='libur', 'jadwal diterapkan; yang sudah ada tetap');
   ok(w.aiParseSchedule('bukan json', [], ym)===null, 'jawaban AI rusak ditolak dengan aman');
 
   console.log('\n[Nonaktif]');
