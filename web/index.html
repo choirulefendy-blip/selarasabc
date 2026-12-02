@@ -2309,17 +2309,44 @@ function deviceLoginGate(empId){
 }
 function deviceRequestPending(emp, cls){
   var key = 'emp:'+emp.id, id = currentDeviceId(), now = new Date().toISOString(), info = describeDevice();
-  return storageGet('hrdb').then(function(res){
-    if(res && res.value){ try{ mergeLiveData(JSON.parse(res.value)); }catch(e){} }
+  /* Tanpa penyimpanan server, permintaan ini mustahil sampai ke HR (hanya nyangkut di HP sendiri).
+     Jangan pura-pura berhasil: kembalikan false supaya UI jujur menampilkan "gagal / coba lagi". */
+  if(!(hasRemoteStorage() && BACKEND==='supabase')) return Promise.resolve(false);
+  var addedNotif = false;
+  function applyPending(){
     DB.loginDevices = DB.loginDevices || {};
     var map = DB.loginDevices[key] = DB.loginDevices[key] || {};
     var wasPending = map[id] && map[id].status==='pending';
     var d = map[id] = map[id] || {firstAt:now};
     d.label = info.label; d.os = info.os; d.kind = info.kind; d.mobile = info.mobile; d.cls = cls;
     d.lastAt = now; d.loginAt = d.loginAt || now; d.status = 'pending'; d.requestedAt = now; d.requestEmp = emp.id; d.revokedAt = null;
-    if(!wasPending) addNotification({type:'hr'}, 'Permintaan perangkat baru: '+emp.name+' ingin login dari '+info.label+' ('+(cls==='mobile'?'HP':'PC/Browser')+'). Setujui di menu Karyawan atau Dashboard.', 'karyawan', 'general');
-    return saveDB(true);
-  }).catch(function(){ return false; });
+    if(!wasPending && !addedNotif){
+      addNotification({type:'hr'}, 'Permintaan perangkat baru: '+emp.name+' ingin login dari '+info.label+' ('+(cls==='mobile'?'HP':'PC/Browser')+'). Setujui di menu Karyawan atau Dashboard.', 'karyawan', 'general');
+      addedNotif = true;
+    }
+  }
+  function landed(res){
+    if(!(res && res.value)) return false;
+    try{ var srv = JSON.parse(res.value); return !!(srv.loginDevices && srv.loginDevices[key] && srv.loginDevices[key][id] && srv.loginDevices[key][id].status==='pending'); }catch(e){ return false; }
+  }
+  /* Tarik server terbaru -> gabung -> set pending -> TULIS LANGSUNG ke server (remoteSet, bukan
+     storageSet) supaya kegagalan jaringan benar-benar gagal, bukan diam-diam jatuh ke cache lokal
+     -> verifikasi balik entri pending sudah ada di server. Ulang s/d 3x bila belum mendarat. */
+  function attempt(n){
+    return remoteGet('hrdb').then(function(res){
+      if(res && res.value){ try{ mergeLiveData(JSON.parse(res.value)); }catch(e){} }
+      applyPending();
+      return remoteSet('hrdb', JSON.stringify(DB));
+    }).then(function(){ return remoteGet('hrdb'); }).then(function(res){
+      if(landed(res)) return true;
+      if(n < 3) return attempt(n+1);
+      return false;
+    }).catch(function(){
+      if(n < 3) return attempt(n+1);
+      return false;
+    });
+  }
+  return attempt(1);
 }
 function pendingDeviceRequests(){
   var out = [], ld = DB.loginDevices || {};
@@ -4493,12 +4520,24 @@ function renderLogin(){
   if(STATE.legalPage) return renderLegalPage();
   if(STATE.devicePending){
     var dp = STATE.devicePending;
+    var statusHtml, btnHtml;
+    if(dp.sending){
+      statusHtml = '<p class="muted" style="font-size:13px;">&#9203; Mengirim permintaan ke HR&hellip; mohon tunggu sebentar (jangan tutup halaman).</p>';
+      btnHtml = '<button class="btn" style="width:100%;margin-top:8px;" disabled>Mengirim&hellip;</button>';
+    } else if(dp.failed){
+      statusHtml = '<p style="font-size:13px;color:#b91c1c;line-height:1.6;">&#9888;&#65039; <b>Permintaan belum terkirim ke HR.</b> Koneksi internet mungkin bermasalah. Pastikan perangkat online, lalu tekan <b>Kirim Ulang</b>. Jangan hubungi HR dulu sebelum status berubah menjadi terkirim.</p>'+
+        '<button class="btn btn-primary" style="width:100%;margin-top:8px;" data-action="device-pending-resend">Kirim Ulang ke HR</button>';
+      btnHtml = '<button class="btn" style="width:100%;margin-top:8px;" data-action="device-pending-retry">Kembali ke Login</button>';
+    } else {
+      statusHtml = '<p class="muted" style="font-size:13px;">&#9989; Permintaan sudah terkirim ke HR. Hubungi HR untuk menyetujui, lalu coba login kembali. Ini untuk mencegah titip absen.</p>';
+      btnHtml = '<button class="btn btn-primary" style="width:100%;margin-top:8px;" data-action="device-pending-retry">Coba Login Lagi</button>';
+    }
     return '<div class="center-screen"><div class="card" style="max-width:420px;width:100%;margin:16px;text-align:center;">'+
       '<div style="font-size:44px;">&#128274;</div>'+
       '<h2 style="margin:6px 0;">Perangkat Baru Terdeteksi</h2>'+
       '<p style="font-size:14px;line-height:1.6;">Akun <b>'+escapeHtml(dp.name||'')+'</b> sudah terdaftar di 1 HP dan 1 PC/browser. Login dari perangkat '+(dp.cls==='mobile'?'HP':'PC/browser')+' ini perlu <b>persetujuan HR</b> dulu.</p>'+
-      '<p class="muted" style="font-size:13px;">Permintaan sudah dikirim ke HR. Hubungi HR untuk menyetujui, lalu coba login kembali. Ini untuk mencegah titip absen.</p>'+
-      '<button class="btn btn-primary" style="width:100%;margin-top:8px;" data-action="device-pending-retry">Coba Login Lagi</button>'+
+      statusHtml+
+      btnHtml+
     '</div></div>';
   }
 
@@ -16273,6 +16312,22 @@ document.addEventListener('click', function(e){
     saveDB().then(function(){ toast('Permintaan perangkat ditolak.'); render(); });
   } else if(action==='device-pending-retry'){
     STATE.devicePending = null; STATE.loginError = ''; render();
+  } else if(action==='device-pending-resend'){
+    var rsDp = STATE.devicePending;
+    if(rsDp){
+      var rsEmp = getEmployee(rsDp.empId);
+      if(rsEmp){
+        rsDp.sending = true; rsDp.failed = false; rsDp.sent = false; render();
+        deviceRequestPending(rsEmp, rsDp.cls).then(function(okSent){
+          if(STATE.devicePending && STATE.devicePending.empId===rsEmp.id){
+            STATE.devicePending.sending = false;
+            STATE.devicePending.sent = !!okSent;
+            STATE.devicePending.failed = !okSent;
+            render();
+          }
+        });
+      }
+    }
   } else if(action==='save-loading-image' || action==='reset-loading-image'){
     DB.settings = DB.settings || {};
     var ldDone = function(v){ DB.settings.loadingImage = v; cacheLoadingImage(); saveDB(); render(); toast(v ? 'Gambar layar memuat disimpan.' : 'Kembali ke logo bawaan.'); };
@@ -19782,10 +19837,17 @@ function doStaffLogin(){
       if(!empHasHrAccess(emp) && deviceLimitOn()){
         var dGate = deviceLoginGate(emp.id);
         if(!dGate.ok){
-          STATE.devicePending = {empId:emp.id, name:emp.name, cls:dGate.cls};
+          STATE.devicePending = {empId:emp.id, name:emp.name, cls:dGate.cls, sending:true, sent:false, failed:false};
           STATE.loginError = '';
           render();
-          deviceRequestPending(emp, dGate.cls);
+          deviceRequestPending(emp, dGate.cls).then(function(okSent){
+            if(STATE.devicePending && STATE.devicePending.empId===emp.id){
+              STATE.devicePending.sending = false;
+              STATE.devicePending.sent = !!okSent;
+              STATE.devicePending.failed = !okSent;
+              render();
+            }
+          });
           return;
         }
       }

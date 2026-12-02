@@ -9,8 +9,10 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
   var w=dom.window,d=w.document; w.console.error=function(){}; w.scrollTo=function(){}; await sleep(400);
   var SERVER={};
   w.BACKEND='supabase'; w.hasRemoteStorage=function(){ return true; };
+  var FAIL_REMOTE_SET=false;
   w.remoteGet=function(k){ return Promise.resolve(SERVER[k]!==undefined?{value:SERVER[k]}:null); };
-  w.storageSet=function(k,v){ SERVER[k]=v; return Promise.resolve({key:k,value:v}); };
+  w.storageSet=function(k,v){ if(FAIL_REMOTE_SET) return Promise.reject(new Error('net')); SERVER[k]=v; return Promise.resolve({key:k,value:v}); };
+  w.remoteSet=function(k,v){ if(FAIL_REMOTE_SET) return Promise.reject(new Error('net')); SERVER[k]=v; return Promise.resolve({key:k,value:v}); };
   w.STATE.offline=false; w.STATE.loadError=false; w.STATE.loaded=true;
 
   function baseDB(extra){
@@ -54,17 +56,36 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
   w.DB.scheduleApprovals=[]; w.DB.schedules={}; w.DB.departmentHods={}; w.DB.loginDevices={};
   w.DB.notifications=[];
   w.currentDeviceId=function(){ return 'dev-baru-3'; };
-  await w.deviceRequestPending({id:'FE1',name:'Rudi Finance'}, 'mobile');
+  var okSent=await w.deviceRequestPending({id:'FE1',name:'Rudi Finance'}, 'mobile');
+  ok(okSent===true, 'deviceRequestPending melapor BERHASIL (terverifikasi mendarat di server)');
   var srv2=JSON.parse(SERVER.hrdb);
   ok(srv2.scheduleApprovals.some(function(a){ return a.id==='SA_FIN'; }), 'permintaan login perangkat baru TIDAK menghapus pengajuan jadwal Finance');
   ok(srv2.loginDevices['emp:FE1'] && srv2.loginDevices['emp:FE1']['dev-baru-3'] && srv2.loginDevices['emp:FE1']['dev-baru-3'].status==='pending', 'permintaan perangkat baru tersimpan (status pending)');
   ok(srv2.notifications.some(function(n){ return n.audience && n.audience.type==='hr' && /Permintaan perangkat baru/.test(n.message); }), 'notifikasi ke HR untuk permintaan perangkat tersimpan');
+  ok(srv2.notifications.filter(function(n){ return n.audience && n.audience.type==='hr' && /Permintaan perangkat baru/.test(n.message); }).length===1, 'notifikasi HR tidak dobel (sekali per permintaan)');
 
   console.log('\n[HR melihat permintaan perangkat setelah sinkron]');
   w.SESSION={role:'hr',empId:null};
   w.DB.loginDevices={}; w.DB.notifications=[];
   await w.saveDB(true); // HR menyimpan sesuatu -> merge-before-write menarik permintaan
   ok((w.pendingDeviceRequests()||[]).some(function(p){ return p.id==='dev-baru-3'; }), 'kartu HR memuat permintaan perangkat baru setelah sinkron');
+
+  console.log('\n[Tulisan gagal ke server dilaporkan JUJUR sebagai gagal (bukan diam-diam lokal)]');
+  // Server berisi Finance; perangkat baru di jaringan buruk -> semua remoteSet gagal
+  SERVER.hrdb=JSON.stringify(baseDB({
+    employees:[{id:'FE1',name:'Rudi Finance',department:'Finance',active:true}],
+    departmentHods:{Finance:['FH1']}, scheduleApprovals:[finApproval],
+    schedules:{'2026-12':{FH1:{1:{type:'kerja'}}}}
+  }));
+  var serverBefore=SERVER.hrdb;
+  w.SESSION={role:null,empId:null};
+  w.DB.loginDevices={}; w.DB.notifications=[];
+  w.currentDeviceId=function(){ return 'dev-buruk-9'; };
+  FAIL_REMOTE_SET=true;
+  var okSent2=await w.deviceRequestPending({id:'FE1',name:'Rudi Finance'}, 'mobile');
+  FAIL_REMOTE_SET=false;
+  ok(okSent2===false, 'deviceRequestPending melapor GAGAL saat tulisan server gagal (tidak pura-pura berhasil)');
+  ok(SERVER.hrdb===serverBefore, 'server tidak berubah saat tulisan gagal (tidak ada penulisan sebagian/menimpa)');
 
   console.log('\nHASIL: '+pass+' lulus, '+fail+' gagal');
   process.exit(fail?1:0);
