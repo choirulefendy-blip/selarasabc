@@ -2317,7 +2317,7 @@ function deviceRequestPending(emp, cls){
     var d = map[id] = map[id] || {firstAt:now};
     d.label = info.label; d.os = info.os; d.kind = info.kind; d.mobile = info.mobile; d.cls = cls;
     d.lastAt = now; d.loginAt = d.loginAt || now; d.status = 'pending'; d.requestedAt = now; d.requestEmp = emp.id; d.revokedAt = null;
-    if(!wasPending) addNotification({type:'hr'}, 'Permintaan perangkat baru: '+emp.name+' ingin login dari '+info.label+' ('+(cls==='mobile'?'HP':'PC/Browser')+'). Setujui di menu Karyawan atau Dashboard.', 'device-approval');
+    if(!wasPending) addNotification({type:'hr'}, 'Permintaan perangkat baru: '+emp.name+' ingin login dari '+info.label+' ('+(cls==='mobile'?'HP':'PC/Browser')+'). Setujui di menu Karyawan atau Dashboard.', 'karyawan', 'general');
     return saveDB(true);
   }).catch(function(){ return false; });
 }
@@ -14502,9 +14502,26 @@ function mergeLiveData(remote){
     DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.createdAt || ''; });
   });
   /* pengajuan & KPI: gabungkan antar perangkat supaya pengajuan/keputusan tidak hilang tertimpa */
-  ['leaveRequests','swapRequests','overtimeRequests','formRequests','kpiRecords'].forEach(function(k){
-    DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.decidedAt || x.hrDecisionAt || x.submittedAt || x.createdAt || ''; });
+  ['leaveRequests','swapRequests','overtimeRequests','formRequests','kpiRecords','scheduleApprovals'].forEach(function(k){
+    DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.decidedAt || x.hrDecidedAt || x.hrDecisionAt || x.submittedAt || x.createdAt || ''; });
   });
+  /* jadwal departemen: gabungkan sel yang belum ada supaya jadwal yang diajukan HOD tidak hilang
+     tertimpa perangkat lain (termasuk perangkat baru yang hanya menulis permintaan login) */
+  if(remote.schedules){ DB.schedules = DB.schedules || {};
+    Object.keys(remote.schedules).forEach(function(ym){
+      var rym = remote.schedules[ym] || {}, lym = DB.schedules[ym] = DB.schedules[ym] || {};
+      Object.keys(rym).forEach(function(eid){
+        var rE = rym[eid] || {}, lE = lym[eid] = lym[eid] || {};
+        Object.keys(rE).forEach(function(day){ if(lE[day] === undefined) lE[day] = rE[day]; });
+      });
+    });
+  }
+  /* penugasan HOD per departemen: pertahankan yang sudah ada di server bila lokal belum punya */
+  if(remote.departmentHods){ DB.departmentHods = DB.departmentHods || {};
+    Object.keys(remote.departmentHods).forEach(function(dept){
+      if(!DB.departmentHods[dept] || !DB.departmentHods[dept].length) DB.departmentHods[dept] = (remote.departmentHods[dept]||[]).slice();
+    });
+  }
   /* karyawan: gabungkan tambah/ubah antar perangkat; penghapusan (tombstone) ikut tersebar & tidak hidup kembali */
   DB.deletedEmployees = DB.deletedEmployees || {};
   if(remote.deletedEmployees){ Object.keys(remote.deletedEmployees).forEach(function(id){
