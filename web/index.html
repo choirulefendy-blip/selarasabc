@@ -2377,6 +2377,67 @@ function renderPendingDevicesCard(){
     '<div class="muted" style="font-size:12.5px;margin-bottom:10px;">Karyawan dibatasi 1 HP + 1 PC/browser. Permintaan di bawah melebihi batas itu — setujui hanya jika memang milik karyawan tersebut. Menyetujui akan mengeluarkan perangkat lamanya yang sejenis.</div>'+
     rows+'</div>';
 }
+/* Halaman khusus HR: Persetujuan Perangkat. Pusat untuk menerima/menolak permintaan
+   perangkat baru, plus kelola perangkat & bebas-batas per karyawan. */
+function renderDeviceApprovalPage(){
+  if(SESSION.role!=='hr') return '';
+  var pend = pendingDeviceRequests();
+  var limitOn = deviceLimitOn();
+  /* daftar karyawan yang relevan: punya perangkat / sedang bebas-batas / sedang mengajukan */
+  var pendIds = {}; pend.forEach(function(p){ pendIds[p.empId]=true; });
+  var relevan = (DB.employees||[]).filter(function(e){
+    if(!e.active) return false;
+    if(e.deviceExempt) return true;
+    if(pendIds[e.id]) return true;
+    return accountDevices('emp:'+e.id).some(deviceIsActive);
+  }).sort(function(a,b){
+    var pa=pendIds[a.id]?0:1, pb=pendIds[b.id]?0:1; if(pa!==pb) return pa-pb;
+    return String(a.name||'').localeCompare(String(b.name||''));
+  });
+  var empRows = relevan.map(function(e){
+    var devs = accountDevices('emp:'+e.id).filter(deviceIsActive);
+    var hp = devs.filter(function(d){ return deviceClassOf(d)==='mobile'; }).length;
+    var pc = devs.filter(function(d){ return deviceClassOf(d)==='desktop'; }).length;
+    var badges = (pendIds[e.id]?'<span class="dev-badge" style="background:var(--warning,#f0ad4e);color:#3a2b00;">Menunggu</span> ':'')+
+      (e.deviceExempt?'<span class="dev-badge" style="background:var(--success,#22B07D);color:#fff;">Bebas batas</span> ':'');
+    return '<div class="dev-row" style="align-items:center;">'+
+      '<span class="dev-ic">'+iconSvg('smartphone',18)+'</span>'+
+      '<div class="dev-main"><div class="dev-name">'+escapeHtml(e.name)+' '+badges+'</div>'+
+      '<div class="dev-meta">'+escapeHtml(e.department||'')+' · '+hp+' HP · '+pc+' PC/Browser</div></div>'+
+      '<button class="btn btn-ghost btn-sm" data-action="device-manage" data-id="'+escapeHtml(e.id)+'">Kelola</button>'+
+    '</div>';
+  }).join('');
+  return '<div class="card" style="margin-bottom:14px;">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">'+
+        '<div class="card-title" style="margin:0;display:flex;align-items:center;gap:8px;">'+iconSvg('smartphone',18)+' Persetujuan Perangkat</div>'+
+        '<button class="btn btn-secondary btn-sm" data-action="device-refresh">'+iconSvg('history',14)+' Segarkan</button>'+
+      '</div>'+
+      '<div class="muted" style="font-size:12.5px;margin-top:8px;">Tiap karyawan dibatasi '+(limitOn?'1 HP + 1 PC/browser':'(batas perangkat sedang NONAKTIF)')+'. Saat karyawan login dari perangkat baru yang melebihi batas, permintaannya muncul di sini untuk kamu setujui. Kalau sebuah permintaan tidak kunjung muncul, buka karyawannya lewat tombol <b>Kelola</b> lalu aktifkan <b>Bebas batas perangkat</b> supaya dia bisa langsung login tanpa menunggu.</div>'+
+    '</div>'+
+    (pend.length
+      ? renderPendingDevicesCard()
+      : '<div class="card"><div class="empty-state" style="padding:20px;text-align:center;">'+iconSvg('smartphone',28)+'<div style="margin-top:8px;font-weight:600;">Tidak ada permintaan perangkat yang menunggu</div><div class="muted" style="font-size:12.5px;margin-top:4px;">Permintaan login dari perangkat baru akan tampil di sini secara otomatis.</div></div></div>')+
+    '<div class="card"><div class="card-title" style="display:flex;align-items:center;gap:8px;">'+iconSvg('users',18)+' Perangkat per Karyawan</div>'+
+      '<div class="muted" style="font-size:12.5px;margin-bottom:10px;">Karyawan yang punya perangkat aktif, sedang mengajukan, atau sedang bebas-batas. Tekan <b>Kelola</b> untuk menyetujui/menolak, mengeluarkan perangkat, atau membebaskan batas.</div>'+
+      (empRows || '<div class="empty-state" style="padding:14px;">Belum ada karyawan dengan perangkat aktif.</div>')+
+    '</div>';
+}
+function deviceManageModalHtml(empId){
+  var e = getEmployee(empId); if(!e) return '';
+  return '<div class="modal-overlay" data-action="overlay-close"><div class="modal" data-stop="1" style="max-width:520px;">'+
+    '<h3 style="margin:0 0 4px;">Kelola Perangkat — '+escapeHtml(e.name)+'</h3>'+
+    '<div class="muted" style="font-size:12.5px;margin-bottom:12px;">'+escapeHtml((e.position||'')+(e.department?' · '+e.department:''))+'</div>'+
+    renderDevicesCard('emp:'+e.id, {name:e.name})+
+    renderDeviceExemptCard(e)+
+    '<div class="modal-actions" style="margin-top:4px;"><button class="btn btn-secondary" data-action="close-modal">Tutup</button></div>'+
+  '</div></div>';
+}
+/* kalau modal kelola perangkat sedang terbuka, segarkan isinya setelah sebuah aksi */
+function deviceManageReopen(){
+  if(!STATE.deviceManageId) return;
+  var mr = document.getElementById('modalRoot');
+  if(mr && mr.querySelector('.modal-overlay')){ try{ openModal(deviceManageModalHtml(STATE.deviceManageId)); }catch(e){} }
+}
 /* perangkat ini dikeluarkan dari akun lain? -> logout otomatis */
 function deviceCheckRevoked(){
   var key = sessionAccountKey(); if(!key) return false;
@@ -4709,7 +4770,7 @@ var NAV_ICON_MAP = {
   dashboard:'grid', report:'chart', employees:'users', attendance:'clock', 'hod-attendance':'clock', checkin:'clock',
   schedule:'calendar', 'schedule-approval':'calendarCheck', 'leave-request':'calendarCheck', 'leave-approval':'calendarCheck', 'swap-request':'calendarCheck', 'swap-approval':'calendarCheck',
   'kpi':'chart', 'kpi-approval':'chart',
-  'form-request':'fileText', 'form-approval':'fileText', announcements:'megaphone', articles:'fileText', payroll:'banknote',
+  'form-request':'fileText', 'form-approval':'fileText', 'device-approval':'smartphone', announcements:'megaphone', articles:'fileText', payroll:'banknote',
   'my-payslip':'banknote', 'my-schedule':'calendar', 'my-attendance':'clock', 'activity-log':'history', settings:'settings',
   'overtime-request':'clock', 'overtime-approval':'clock',
   'ai-assistant':'sparkles', banners:'image', todo:'listCheck', 'my-activity':'history', 'notif-settings':'bell', chat:'chat', 'my-profile':'user'
@@ -4737,6 +4798,7 @@ function navItemsForBase(role){
       {v:'overtime-approval', label:'Pengajuan Lembur'},
       {v:'swap-approval', label:'Tukar Shift/Libur'},
       {v:'form-approval', label:'Form & Approval'},
+      {v:'device-approval', label:'Persetujuan Perangkat'},
       {v:'announcements', label:'Pengumuman'},{v:'articles', label:'Artikel'},
       {v:'payroll', label:'Penggajian'},
       {v:'chat', label:'Chat'},
@@ -4815,7 +4877,7 @@ function navGroupsFor(role){
   if(role==='hr'){
     return {top:['dashboard','ai-assistant'], groups:[
       {id:'sdm', label:'SDM', views:['employees','daily-tasks','attendance','report','payroll','org','id-card','assets']},
-      {id:'persetujuan', label:'Persetujuan', views:['schedule-approval','kpi-approval','perf-review','leave-approval','overtime-approval','swap-approval','form-approval']},
+      {id:'persetujuan', label:'Persetujuan', views:['schedule-approval','kpi-approval','perf-review','leave-approval','overtime-approval','swap-approval','form-approval','device-approval']},
       {id:'rekrutmen', label:'Rekrutmen', views:['recruit']},
       {id:'komunikasi', label:'Komunikasi', views:['chat','announcements','articles','banners','sop']},
       {id:'tugas', label:'Tugas & Aktivitas', views:['todo','accounting','activity-log']},
@@ -4853,7 +4915,7 @@ function navOpenSave(role){
 function navItemHtml(it){
   var active = (STATE.view===it.v) || (STATE.view==='payroll-detail' && it.v==='payroll');
   var iconName = NAV_ICON_MAP[it.v] || 'grid';
-  var n = it.v==='chat' ? chatUnreadTotal() : 0;
+  var n = it.v==='chat' ? chatUnreadTotal() : (it.v==='device-approval' ? (pendingDeviceRequests()||[]).length : 0);
   var navBadge = n>0 ? '<span class="nav-badge">'+(n>99?'99+':n)+'</span>' : '';
   return '<button class="nav-item '+(active?'active':'')+'" data-action="nav" data-view="'+it.v+'"><span class="nav-icon">'+iconSvg(iconName,18)+'</span>'+it.label+navBadge+'</button>';
 }
@@ -4893,6 +4955,7 @@ function viewTitle(v){
     'leave-request':'Pengajuan Cuti', 'leave-approval':'Pengajuan Cuti',
     'swap-request':'Tukar Shift/Libur', 'swap-approval':'Tukar Shift/Libur',
     'form-request':'Form & Approval', 'form-approval':'Form & Approval',
+    'device-approval':'Persetujuan Perangkat',
     checkin:'Absen', announcements:'Pengumuman', articles:'Artikel ABC', 'activity-log':'Riwayat Aktivitas',
     'schedule-approval':'Persetujuan Jadwal', 'hod-attendance':'Absensi Tim', report:'Laporan & Grafik',
     'kpi':'KPI Tim', 'kpi-approval':'Persetujuan KPI', 'perf-review':'Performance Review', 'perf-me':'Performance Review', 'recruit':'Selaras Rekrut', 'daily-tasks':'Tugas Harian',
@@ -4934,6 +4997,7 @@ function renderShell(){
     else if(STATE.view==='overtime-approval') body = renderOvertimeApprovalPage();
     else if(STATE.view==='swap-approval') body = renderSwapApprovalPage();
     else if(STATE.view==='form-approval') body = renderFormApprovalPage();
+    else if(STATE.view==='device-approval') body = renderDeviceApprovalPage();
     else if(STATE.view==='announcements') body = renderAnnouncementsPage();
     else if(STATE.view==='articles') body = renderArticlesPage();
     else if(STATE.view==='ai-assistant') body = renderAiAssistantPage();
@@ -14678,7 +14742,7 @@ function refreshLiveData(){
     var fresh = myNotifications().filter(function(n){ return !before[n.id] && !n.read; });
     fresh.slice(0,3).forEach(function(n){ var nk = notifKind(n); systemNotify(nk.k==='hr' ? '📢 Pesan HR' : (nk.k==='sys' ? '⚠️ ABC Selaras' : 'ABC Selaras'), n.message); });
     if(fresh.length){ toast(fresh[0].message); }
-    var liveViews = ['dashboard','announcements','todo','my-activity','attendance','hod-attendance','banners','employees'];
+    var liveViews = ['dashboard','announcements','todo','my-activity','attendance','hod-attendance','banners','employees','device-approval'];
     if(liveViews.indexOf(STATE.view)!==-1 && liveSafeToRerender()) render();
     else updateBellBadge();
     return true;
@@ -16213,6 +16277,7 @@ function openModal(html){
   try{ hydrateSignatures(); }catch(e){}
 }
 function closeModal(){
+  STATE.deviceManageId = null;
   document.getElementById('modalRoot').innerHTML = '';
 }
 
@@ -16301,7 +16366,7 @@ document.addEventListener('click', function(e){
     var dvNow = new Date().toISOString(), dvBy = deviceActorName();
     dvTargets.forEach(function(x){ if(dvMap[x]){ dvMap[x].revokedAt = dvNow; dvMap[x].revokedBy = dvBy; } });
     try{ logActivity('Mengeluarkan '+dvTargets.length+' perangkat dari akun '+dvKey+'.'); }catch(e){}
-    saveDB(); render(); toast(dvTargets.length+' perangkat dikeluarkan. Akan logout otomatis saat tersambung.');
+    saveDB(); render(); deviceManageReopen(); toast(dvTargets.length+' perangkat dikeluarkan. Akan logout otomatis saat tersambung.');
   } else if(action==='device-approve'){
     if(SESSION.role!=='hr') return;
     var daKey = el.getAttribute('data-key'), daId = el.getAttribute('data-id');
@@ -16313,7 +16378,7 @@ document.addEventListener('click', function(e){
     var daEmpId = daKey.indexOf('emp:')===0 ? daKey.slice(4) : null;
     if(daEmpId) addNotification({type:'emp', empId:daEmpId}, 'Perangkat baru kamu ('+(daD.label||'')+') disetujui HR. Silakan login kembali.', 'device-approval');
     logActivity('Menyetujui perangkat baru untuk '+(daEmpId?((getEmployee(daEmpId)||{}).name||daKey):daKey)+'.');
-    saveDB().then(function(){ toast('Perangkat disetujui.'); render(); });
+    saveDB().then(function(){ toast('Perangkat disetujui.'); render(); deviceManageReopen(); });
   } else if(action==='device-reject'){
     if(SESSION.role!=='hr') return;
     var drKey = el.getAttribute('data-key'), drId = el.getAttribute('data-id');
@@ -16323,14 +16388,22 @@ document.addEventListener('click', function(e){
     var drEmpId = drKey.indexOf('emp:')===0 ? drKey.slice(4) : null;
     if(drEmpId) addNotification({type:'emp', empId:drEmpId}, 'Permintaan perangkat baru kamu ditolak HR. Hubungi HR bila ini keliru.', 'device-approval');
     logActivity('Menolak perangkat baru untuk '+(drEmpId?((getEmployee(drEmpId)||{}).name||drKey):drKey)+'.');
-    saveDB().then(function(){ toast('Permintaan perangkat ditolak.'); render(); });
+    saveDB().then(function(){ toast('Permintaan perangkat ditolak.'); render(); deviceManageReopen(); });
+  } else if(action==='device-manage'){
+    if(SESSION.role!=='hr') return;
+    var dmEmp = getEmployee(el.getAttribute('data-id')); if(!dmEmp) return;
+    STATE.deviceManageId = dmEmp.id;
+    openModal(deviceManageModalHtml(dmEmp.id));
+  } else if(action==='device-refresh'){
+    if(typeof refreshLiveData==='function'){ refreshLiveData().then(function(){ render(); toast('Data perangkat disegarkan.'); }); }
+    else { render(); }
   } else if(action==='device-exempt-toggle'){
     if(SESSION.role!=='hr') return;
     var dxEmp = getEmployee(el.getAttribute('data-id')); if(!dxEmp) return;
     dxEmp.deviceExempt = !dxEmp.deviceExempt;
     dxEmp.updatedAt = new Date().toISOString();
     logActivity((dxEmp.deviceExempt?'Membebaskan':'Mengaktifkan kembali')+' batas perangkat untuk '+(dxEmp.name||dxEmp.id)+'.');
-    saveDB().then(function(){ toast(dxEmp.deviceExempt?'Batas perangkat dibebaskan — '+(dxEmp.name||'karyawan')+' bisa login dari perangkat mana saja.':'Batas perangkat diaktifkan kembali.'); render(); });
+    saveDB().then(function(){ toast(dxEmp.deviceExempt?'Batas perangkat dibebaskan — '+(dxEmp.name||'karyawan')+' bisa login dari perangkat mana saja.':'Batas perangkat diaktifkan kembali.'); render(); deviceManageReopen(); });
   } else if(action==='device-pending-retry'){
     STATE.devicePending = null; STATE.loginError = ''; render();
   } else if(action==='device-pending-resend'){
@@ -17801,6 +17874,7 @@ document.addEventListener('click', function(e){
     var emp = getEmployee(el.getAttribute('data-id'));
     openModal(employeeModalHtml(emp));
   } else if(action==='close-modal'){
+    STATE.deviceManageId = null;
     closeModal();
   } else if(action==='save-employee'){
     var id = el.getAttribute('data-id');
