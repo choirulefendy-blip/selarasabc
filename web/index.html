@@ -2299,6 +2299,8 @@ function deviceApprovedActive(key){
 }
 function deviceLoginGate(empId){
   if(!deviceLimitOn()) return {ok:true};
+  var _dxEmp = getEmployee(empId);
+  if(_dxEmp && _dxEmp.deviceExempt) return {ok:true, cls:deviceCurrentClass()};
   var key = 'emp:'+empId, id = currentDeviceId(), cls = deviceCurrentClass();
   var map = (DB.loginDevices && DB.loginDevices[key]) || {}, mine = map[id];
   if(mine && deviceIsActive(mine) && mine.status!=='pending' && mine.status!=='rejected') return {ok:true, cls:cls};
@@ -2435,6 +2437,16 @@ function renderDevicesCard(key, opts){
     '<div class="muted" style="font-size:12.5px;margin-bottom:10px;">'+(me ? 'Perangkat yang sedang/pernah masuk ke akun Anda. Jika ada yang tidak dikenal, keluarkan lalu ganti password.' : 'Perangkat yang masuk ke akun '+escapeHtml(opts.name||'ini')+'.')+'</div>'+
     (list.length ? list.map(row).join('') : '<div class="empty-state" style="padding:14px;">Belum ada catatan perangkat.</div>')+
     (others.length && canManageDevicesOf(key) ? '<div style="margin-top:10px;"><button class="btn btn-secondary btn-sm" data-action="device-revoke-all" data-key="'+escapeHtml(key)+'">'+iconSvg('logOut',14)+' '+(me ? 'Keluarkan semua perangkat lain' : 'Keluarkan semua perangkat')+'</button></div>' : '')+
+  '</div>';
+}
+function renderDeviceExemptCard(e){
+  if(!e) return '';
+  var on = !!e.deviceExempt;
+  return '<div class="card" style="border-left:4px solid '+(on?'var(--success,#22B07D)':'var(--warning,#f0ad4e)')+';">'+
+    '<div class="card-title" style="display:flex;align-items:center;gap:8px;">'+iconSvg('smartphone',18)+' Batas Perangkat</div>'+
+    '<div class="muted" style="font-size:12.5px;margin-bottom:10px;">Biasanya tiap karyawan dibatasi 1 HP + 1 PC/browser, dan perangkat baru perlu persetujuan HR. Kalau permintaan persetujuan '+escapeHtml(e.name||'karyawan ini')+' tidak kunjung masuk, aktifkan ini supaya dia bisa login dari perangkat mana saja langsung — tanpa menunggu persetujuan.</div>'+
+    (on ? '<div style="color:var(--success,#22B07D);font-size:13px;font-weight:700;margin-bottom:10px;">&#9989; Sedang bebas batas — login dari perangkat apa pun langsung diterima.</div>' : '')+
+    '<button class="btn '+(on?'btn-secondary':'btn-primary')+' btn-sm" data-action="device-exempt-toggle" data-id="'+escapeHtml(e.id)+'">'+(on?'Aktifkan lagi batas perangkat':'Bebaskan batas perangkat (boleh login di mana saja)')+'</button>'+
   '</div>';
 }
 function formatDeviceTime(iso){
@@ -5722,6 +5734,7 @@ function employeeModalHtml(emp){
       '</div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_active" '+(e.active!==false?'checked':'')+'><label for="f_active">Status Aktif</label></div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_attExempt" '+(e.attExempt?'checked':'')+'><label for="f_attExempt">Boleh absen langsung tanpa verifikasi sidik jari / Face ID / email</label></div>'+
+      '<div class="checkbox-row"><input type="checkbox" id="f_deviceExempt" '+(e.deviceExempt?'checked':'')+'><label for="f_deviceExempt">Bebas batas perangkat — boleh login dari perangkat mana saja tanpa persetujuan HR</label></div>'+
       '<div class="modal-actions">'+
         '<button class="btn btn-secondary" data-action="close-modal">Batal</button>'+
         '<button class="btn btn-primary" data-action="save-employee" data-id="'+(emp?emp.id:'')+'">Simpan</button>'+
@@ -16189,6 +16202,7 @@ function renderPersonPage(){
       row('Email', e.email ? '<a href="mailto:'+escapeHtml(e.email)+'">'+escapeHtml(e.email)+'</a>' : '')+
     '</tbody></table></div></div>' : '')+
     (e && SESSION.role==='hr' && SESSION.asEmpId!==e.id ? renderDevicesCard('emp:'+e.id, {name:e.name}) : '')+
+    (e && SESSION.role==='hr' && SESSION.asEmpId!==e.id ? renderDeviceExemptCard(e) : '')+
     (groups.length ? '<div class="card"><div class="card-title">Grup bersama ('+groups.length+')</div>'+groups.map(function(g){ return '<button type="button" class="chat-item" data-action="person-group" data-id="'+g.id+'">'+chatGroupAvatar(g, 36)+'<span class="chat-item-body"><span class="chat-item-name">'+escapeHtml(g.name)+'</span><span class="chat-item-prev">'+(g.members||[]).length+' anggota</span></span></button>'; }).join('')+'</div>' : '');
 }
 
@@ -16310,6 +16324,13 @@ document.addEventListener('click', function(e){
     if(drEmpId) addNotification({type:'emp', empId:drEmpId}, 'Permintaan perangkat baru kamu ditolak HR. Hubungi HR bila ini keliru.', 'device-approval');
     logActivity('Menolak perangkat baru untuk '+(drEmpId?((getEmployee(drEmpId)||{}).name||drKey):drKey)+'.');
     saveDB().then(function(){ toast('Permintaan perangkat ditolak.'); render(); });
+  } else if(action==='device-exempt-toggle'){
+    if(SESSION.role!=='hr') return;
+    var dxEmp = getEmployee(el.getAttribute('data-id')); if(!dxEmp) return;
+    dxEmp.deviceExempt = !dxEmp.deviceExempt;
+    dxEmp.updatedAt = new Date().toISOString();
+    logActivity((dxEmp.deviceExempt?'Membebaskan':'Mengaktifkan kembali')+' batas perangkat untuk '+(dxEmp.name||dxEmp.id)+'.');
+    saveDB().then(function(){ toast(dxEmp.deviceExempt?'Batas perangkat dibebaskan — '+(dxEmp.name||'karyawan')+' bisa login dari perangkat mana saja.':'Batas perangkat diaktifkan kembali.'); render(); });
   } else if(action==='device-pending-retry'){
     STATE.devicePending = null; STATE.loginError = ''; render();
   } else if(action==='device-pending-resend'){
@@ -17812,7 +17833,8 @@ document.addEventListener('click', function(e){
       contractUntil:document.getElementById('f_contractUntil').value || '',
       leaveQuota:document.getElementById('f_leaveQuota').value==='' ? null : Math.max(0, +document.getElementById('f_leaveQuota').value||0),
       active:document.getElementById('f_active').checked,
-      attExempt:(document.getElementById('f_attExempt') ? document.getElementById('f_attExempt').checked : (id&&getEmployee(id)&&getEmployee(id).attExempt)||false)
+      attExempt:(document.getElementById('f_attExempt') ? document.getElementById('f_attExempt').checked : (id&&getEmployee(id)&&getEmployee(id).attExempt)||false),
+      deviceExempt:(document.getElementById('f_deviceExempt') ? document.getElementById('f_deviceExempt').checked : (id&&getEmployee(id)&&getEmployee(id).deviceExempt)||false)
     };
     data.updatedAt = new Date().toISOString();
     var fPass = document.getElementById('f_password').value;
