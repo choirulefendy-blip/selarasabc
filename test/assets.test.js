@@ -19,7 +19,8 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
   console.log('\n[Aset Inventaris]');
   as('hod','H1','assets'); ok(!!d.querySelector('[data-action="as-new"]') && /Total Aset/.test(app()), 'HOD membuka Aset Inventaris');
   await click('[data-action="as-new"]'); setv('as_name','AC Split 1 PK Lobby'); setv('as_cat','Elektronik'); setv('as_brand','Daikin'); setv('as_serial','SN123');
-  setv('as_holder','S1'); setv('as_pdate','2024-10-31'); setv('as_price','4000000'); setv('as_life','4'); setv('as_service','2020-01-01');
+  var pdTwoYr=new Date(Date.now()-2*365.25*86400000).toISOString().slice(0,10); // tepat ~2 tahun lalu (anti-rapuh tanggal)
+  setv('as_holder','S1'); setv('as_pdate',pdTwoYr); setv('as_price','4000000'); setv('as_life','4'); setv('as_service','2020-01-01');
   await click('[data-action="as-save"]'); await sleep(100);
   var a=(w.DB.assets||[])[0];
   ok(a && a.code==='AST-MAR-0001' && a.dept==='Marketing' && a.holderEmpId==='S1' && a.history.length===1, 'aset tersimpan dengan kode otomatis + riwayat');

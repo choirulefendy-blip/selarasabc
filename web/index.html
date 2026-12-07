@@ -237,6 +237,25 @@
   .osd-table td.osd-click:hover{outline:2px solid var(--primary);outline-offset:-2px;}
   .osd-table th.osd-click:hover{color:var(--primary);}
   #teamRosterWrap{max-height:none;}
+  /* --- Spreadsheet jadwal (paint grid) --- */
+  .ss-palette{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:4px 0 10px;}
+  .ss-pal-label{font-weight:700;font-size:12.5px;color:var(--text-muted);margin-right:2px;}
+  .ss-brush{border:1.5px solid var(--border);background:var(--surface);border-radius:999px;padding:6px 13px;font-size:12.5px;font-weight:600;cursor:pointer;color:var(--text);transition:transform .05s;}
+  .ss-brush small{font-weight:500;opacity:.7;font-size:11px;}
+  .ss-brush:hover{border-color:var(--primary);}
+  .ss-brush.on{border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary);background:var(--primary-container);color:var(--primary);}
+  .ss-brush.ss-l.on{background:#FDE2E2;color:#B91C1C;border-color:#B91C1C;box-shadow:inset 0 0 0 1px #B91C1C;}
+  .ss-brush.ss-c.on{background:#E6EEFF;color:#1D4ED8;border-color:#1D4ED8;box-shadow:inset 0 0 0 1px #1D4ED8;}
+  .ss-brush.ss-s.on{background:#FEF3C7;color:#B45309;border-color:#B45309;box-shadow:inset 0 0 0 1px #B45309;}
+  .ss-brush.ss-u.on{background:var(--surface-container-high);color:var(--text-muted);border-color:var(--text-muted);box-shadow:inset 0 0 0 1px var(--text-muted);}
+  .ss-hint{font-size:12px;color:var(--text-muted);line-height:1.5;margin-bottom:8px;}
+  .ss-saved{font-weight:700;margin-left:4px;} .ss-saved.saving{color:var(--text-muted);} .ss-saved.ok{color:var(--success,#22B07D);} .ss-saved.err{color:var(--danger,#DC2626);}
+  .ss-table td.ss-cell{cursor:pointer;} .ss-table td.ss-cell:hover{outline:2px solid var(--primary);outline-offset:-2px;}
+  .ss-table th.ss-colh{cursor:pointer;} .ss-table th.ss-colh:hover{color:var(--primary);}
+  .ss-table .ss-namecell{position:relative;padding-left:34px;}
+  .ss-rowfill{position:absolute;left:5px;top:50%;transform:translateY(-50%);border:1px solid var(--border);background:var(--surface-container-low);border-radius:7px;font-size:12px;line-height:1;padding:4px 6px;cursor:pointer;color:var(--primary);}
+  .ss-rowfill:hover{border-color:var(--primary);background:var(--primary-container);}
+  .ss-namecell b{display:block;overflow:hidden;text-overflow:ellipsis;max-width:120px;} .ss-namecell span{display:block;overflow:hidden;text-overflow:ellipsis;max-width:120px;font-size:10.5px;color:var(--text-muted);}
   .sv-toggle{display:inline-flex;background:var(--surface-container-high);border-radius:999px;padding:3px;gap:2px;}
   .sv-toggle button{border:0;background:transparent;color:var(--text-muted);font:inherit;font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;}
   .sv-toggle button.on{background:var(--surface);color:var(--primary);box-shadow:0 1px 3px rgba(0,0,0,.12);}
@@ -4051,6 +4070,35 @@ function schedEntryFor(kind, start, end){
   if(kind==='sakit' || kind==='izin') return {type:'libur', leave:kind};
   return {type:'libur'};
 }
+/* ---- Terapkan pengajuan tukar ke jadwal (dipanggil saat HR menyetujui final) ---- */
+function dateToYmDay(s){ if(!s || !/^\d{4}-\d{2}-\d{2}/.test(String(s))) return null; return { ym:s.slice(0,7), day:parseInt(s.slice(8,10),10) }; }
+function schedGetCell(ym, eid, day){ return (DB.schedules && DB.schedules[ym] && DB.schedules[ym][eid]) ? DB.schedules[ym][eid][day] : undefined; }
+function schedSetCell(ym, eid, day, val){
+  DB.schedules = DB.schedules || {}; DB.schedules[ym] = DB.schedules[ym] || {}; DB.schedules[ym][eid] = DB.schedules[ym][eid] || {};
+  if(val===undefined || val===null) delete DB.schedules[ym][eid][day]; else DB.schedules[ym][eid][day] = val;
+}
+/* tukar isi sel jadwal (eidA, tanggalA) dengan (eidB, tanggalB) */
+function schedSwapCells(eidA, dateA, eidB, dateB){
+  var a = dateToYmDay(dateA), b = dateToYmDay(dateB); if(!a || !b) return false;
+  var va = schedGetCell(a.ym, eidA, a.day), vb = schedGetCell(b.ym, eidB, b.day);
+  schedSetCell(a.ym, eidA, a.day, vb); schedSetCell(b.ym, eidB, b.day, va);
+  return true;
+}
+/* Terapkan tukar ke jadwal. self: tukar dua tanggal milik sendiri; peer: tukar milik 2 orang pada kedua tanggal. */
+function applySwapToSchedule(req){
+  if(!req) return false;
+  if(req.mode==='self'){
+    if(!req.myDate || !req.toDate) return false;
+    return schedSwapCells(req.empId, req.myDate, req.empId, req.toDate);
+  }
+  if(req.mode==='peer'){
+    if(!req.peerEmpId || !req.myDate || !req.peerDate) return false;
+    var ok1 = schedSwapCells(req.empId, req.myDate, req.peerEmpId, req.myDate);
+    var ok2 = schedSwapCells(req.empId, req.peerDate, req.peerEmpId, req.peerDate);
+    return ok1 && ok2;
+  }
+  return false;
+}
 function renderTeamCalendarGrid(deptEmployees, ym, clickable){
   var n = daysInMonth(ym);
   var firstWeekday = weekdayOf(ym, 1);
@@ -6362,12 +6410,12 @@ function renderSchedulePage(){
   '</div>'+
   '<div class="card">'+
     '<div class="card-title" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">'+
-      '<span>'+(STATE.schedView==='list' ? 'Tabel' : 'Kalender')+' Jadwal Tim '+escapeHtml(dept)+' &mdash; '+monthLabel(ym)+'</span>'+
-      '<span class="sv-toggle no-print"><button type="button" class="'+(STATE.schedView!=='list'?'on':'')+'" data-action="sched-view" data-v="cal">'+iconSvg('calendar',14)+' Kalender</button><button type="button" class="'+(STATE.schedView==='list'?'on':'')+'" data-action="sched-view" data-v="list">'+iconSvg('listCheck',14)+' Tabel</button></span>'+
+      '<span>'+(STATE.schedView==='sheet' ? 'Spreadsheet' : (STATE.schedView==='list' ? 'Tabel' : 'Kalender'))+' Jadwal Tim '+escapeHtml(dept)+' &mdash; '+monthLabel(ym)+'</span>'+
+      '<span class="sv-toggle no-print"><button type="button" class="'+(STATE.schedView==='cal'||!STATE.schedView?'on':'')+'" data-action="sched-view" data-v="cal">'+iconSvg('calendar',14)+' Kalender</button><button type="button" class="'+(STATE.schedView==='list'?'on':'')+'" data-action="sched-view" data-v="list">'+iconSvg('listCheck',14)+' Tabel</button><button type="button" class="'+(STATE.schedView==='sheet'?'on':'')+'" data-action="sched-view" data-v="sheet">'+iconSvg('grid',14)+' Spreadsheet</button></span>'+
       (approvalMeta ? '<span class="badge '+approvalMeta.cls+'">'+approvalMeta.label+'</span>' : '<span class="badge badge-neutral">Belum diajukan</span>')+
     '</div>'+
     '<div class="card-sub">'+(approval && approval.status==='rejected' && approval.hrNote ? '<span style="color:var(--danger);">Catatan HR: '+escapeHtml(approval.hrNote)+'</span>' : '')+'</div>'+
-    (STATE.schedView==='list' ? scheduleRosterHtml(deptEmployees.slice().sort(function(a,b){ return a.name.localeCompare(b.name); }), ym, true, 'teamRosterWrap') : renderTeamCalendarGrid(deptEmployees, ym, true))+
+    (STATE.schedView==='sheet' ? renderSchedSpreadsheet(deptEmployees.slice().sort(function(a,b){ return a.name.localeCompare(b.name); }), ym) : (STATE.schedView==='list' ? scheduleRosterHtml(deptEmployees.slice().sort(function(a,b){ return a.name.localeCompare(b.name); }), ym, true, 'teamRosterWrap') : renderTeamCalendarGrid(deptEmployees, ym, true)))+
   '</div>'+
   '<div class="card">'+
     '<div class="card-title">Isi Cepat Pola Mingguan (Seluruh Tim '+escapeHtml(dept)+')</div>'+
@@ -6399,6 +6447,54 @@ function scheduleRosterHtml(emps, ym, clickable, wrapId){
   }).join('');
   return '<div class="osd-wrap"'+(wrapId?' id="'+wrapId+'"':'')+'><table class="osd-table"><thead><tr>'+head+'</tr></thead><tbody>'+(rows || '<tr><td class="empty-state">Belum ada karyawan.</td></tr>')+'</tbody></table></div>'+
     '<div class="osd-legend"><span><i class="osd-kerja"></i>Jam masuk</span><span><i class="osd-libur"></i>L = Libur</span><span><i class="osd-cuti"></i>C = Cuti</span><span><i class="osd-sakit"></i>S = Sakit &middot; I = Izin</span><span><i class="osd-unset"></i>Belum diatur</span></div>';
+}
+/* ---- Spreadsheet jadwal (paint grid): pilih kuas lalu ketuk sel ---- */
+function schedBrushToCell(brush){
+  if(!brush || brush==='unset') return undefined;
+  if(brush==='libur') return {type:'libur'};
+  if(brush==='cuti') return {type:'libur', cuti:true};
+  if(brush==='sakit') return {type:'libur', leave:'sakit'};
+  if(brush==='izin') return {type:'libur', leave:'izin'};
+  if(brush==='kerja') return {type:'kerja', start:'08:30', end:'17:00'};
+  if(brush.indexOf('shift:')===0){ var p=findShiftPreset(brush.slice(6)); if(p) return {type:'kerja', start:p.start, end:p.end, shift:p.name}; }
+  return undefined;
+}
+function schedCellText(sc){ var sk=schedKind(sc); return sk==='unset' ? '&middot;' : (sk==='kerja' ? escapeHtml(String(sc.start||'').replace(/:00$/,'')) : (SCHED_KIND_SHORT[sk]||'L')); }
+function schedCellClass(sc){ var sk=schedKind(sc); return 'ss-cell osd-'+(sk==='izin'?'sakit':sk); }
+function schedSheetPaintCell(tdEl, ym, eid, day){
+  var val = schedBrushToCell(STATE.schedBrush);
+  schedSetCell(ym, eid, +day, val);
+  var t = todayParts(); var today = (ym===t.ym && +day===t.day);
+  tdEl.className = schedCellClass(val) + (today?' osd-today':'');
+  tdEl.innerHTML = schedCellText(val);
+}
+function schedSheetQueueSave(){
+  var s = document.getElementById('ssSaved'); if(s){ s.textContent='Menyimpan…'; s.className='ss-saved saving'; }
+  if(STATE._schedSaveTimer) clearTimeout(STATE._schedSaveTimer);
+  STATE._schedSaveTimer = setTimeout(function(){
+    saveDB(true).then(function(){ var s2=document.getElementById('ssSaved'); if(s2){ s2.textContent='Tersimpan ✓'; s2.className='ss-saved ok'; } })
+      .catch(function(){ var s2=document.getElementById('ssSaved'); if(s2){ s2.textContent='Gagal menyimpan — coba lagi'; s2.className='ss-saved err'; } });
+  }, 700);
+}
+function renderSchedSpreadsheet(emps, ym){
+  var t=todayParts(), n=daysInMonth(ym), isCur=ym===t.ym;
+  var presets=getShiftPresets(), activeBrush=STATE.schedBrush||'';
+  function brushBtn(b,label,cls){ return '<button type="button" class="ss-brush '+(cls||'')+(activeBrush===b?' on':'')+'" data-action="ssheet-brush" data-brush="'+b+'">'+label+'</button>'; }
+  var shiftBtns = presets.length
+    ? presets.map(function(p){ return brushBtn('shift:'+p.id, escapeHtml(p.name)+' <small>'+escapeHtml(String(p.start).replace(/:00$/,''))+'–'+escapeHtml(String(p.end).replace(/:00$/,''))+'</small>', 'ss-k'); }).join('')
+    : brushBtn('kerja','Kerja <small>08:30–17:00</small>','ss-k');
+  var palette='<div class="ss-palette"><span class="ss-pal-label">Kuas:</span>'+shiftBtns+
+    brushBtn('libur','Libur','ss-l')+brushBtn('cuti','Cuti','ss-c')+brushBtn('sakit','Sakit','ss-s')+brushBtn('izin','Izin','ss-s')+brushBtn('unset','Kosongkan','ss-u')+'</div>';
+  var hint='<div class="ss-hint">Pilih <b>kuas</b> di atas, lalu <b>ketuk sel</b> untuk mengisi jadwal. Ketuk <b>judul tanggal</b> untuk mengisi satu kolom, atau tombol <b>&#10549;</b> di tiap baris untuk mengisi seluruh bulan satu orang. Perubahan tersimpan otomatis. <span id="ssSaved" class="ss-saved"></span></div>';
+  var head='<th class="osd-name">Nama</th>';
+  for(var d=1; d<=n; d++){ var wd=weekdayOf(ym,d), cur=isCur&&d===t.day; head+='<th class="osd-day ss-colh'+(cur?' osd-today':'')+(wd===0?' osd-sun':'')+'" data-action="ssheet-fill-col" data-day="'+d+'" data-ym="'+ym+'" title="Isi kolom tanggal '+d+' dengan kuas">'+DAY_SHORT_ID[wd].slice(0,2)+'<br>'+d+'</th>'; }
+  var rows=emps.map(function(e){
+    var cells='';
+    for(var d=1; d<=n; d++){ var sc=(DB.schedules[ym]&&DB.schedules[ym][e.id])?DB.schedules[ym][e.id][d]:null; cells+='<td class="'+schedCellClass(sc)+(isCur&&d===t.day?' osd-today':'')+'" data-action="ssheet-cell" data-emp="'+e.id+'" data-day="'+d+'" data-ym="'+ym+'">'+schedCellText(sc)+'</td>'; }
+    return '<tr><td class="osd-name ss-namecell"><button class="ss-rowfill" data-action="ssheet-fill-row" data-emp="'+e.id+'" data-ym="'+ym+'" title="Isi seluruh bulan untuk '+escapeHtml(e.name)+' dengan kuas">&#10549;</button> <b>'+escapeHtml(e.name)+'</b><span>'+escapeHtml(e.position||'')+'</span></td>'+cells+'</tr>';
+  }).join('');
+  return palette+hint+'<div class="osd-wrap ss-wrap"><table class="osd-table ss-table"><thead><tr>'+head+'</tr></thead><tbody>'+(rows||'<tr><td class="empty-state">Belum ada karyawan.</td></tr>')+'</tbody></table></div>'+
+    '<div class="osd-legend"><span><i class="osd-kerja"></i>Jam masuk</span><span><i class="osd-libur"></i>L=Libur</span><span><i class="osd-cuti"></i>C=Cuti</span><span><i class="osd-sakit"></i>S=Sakit &middot; I=Izin</span><span><i class="osd-unset"></i>Kosong</span></div>';
 }
 /* HOD: lihat (hanya baca) jadwal departemen lain di bulan berjalan */
 function otherDeptScheduleHtml(myDepts){
@@ -9224,7 +9320,7 @@ function renderSwapRequestPage(){
         '<div class="form-group"><label>Tanggal Rekan (yang Anda ambil)</label><input type="date" id="sw_peerdate"></div></div>')
     : ('<div class="form-group"><label>Tanggal Tujuan (pengganti)</label><input type="date" id="sw_todate"></div>');
   var formCard = '<div class="card"><div class="card-title">Ajukan Tukar Shift / Hari Libur</div>'+
-    '<div class="card-sub">'+(mode==='peer' ? 'Alur: rekan menyetujui dulu, lalu HOD, lalu HR.' : 'Alur: HOD lalu HR.')+' Setelah disetujui final, HOD menyesuaikan jadwal tim. Alasan wajib diisi.</div>'+
+    '<div class="card-sub">'+(mode==='peer' ? 'Alur: rekan menyetujui dulu, lalu HOD, lalu HR.' : 'Alur: HOD lalu HR.')+' Setelah disetujui final HR, jadwal otomatis disesuaikan. Alasan wajib diisi.</div>'+
     '<div class="form-row"><div class="form-group"><label>Mode</label>'+modeSel+'</div><div class="form-group"><label>Jenis</label>'+kindSel+'</div></div>'+
     '<div class="form-group"><label>Tanggal Anda (yang ingin '+(mode==='peer'?'ditukar':'diganti')+')</label><input type="date" id="sw_mydate"></div>'+
     peerBlock+
@@ -17437,8 +17533,33 @@ document.addEventListener('click', function(e){
     var enE = getEmployee(SESSION.empId || SESSION.asEmpId); if(!enE || !empEmailVerified(enE)) return;
     enE.emailNotif = !enE.emailNotif; enE.updatedAt = new Date().toISOString();
     saveDB().then(function(){ toast(enE.emailNotif ? 'Notifikasi email aktif.' : 'Notifikasi email dimatikan.'); render(); });
+  } else if(action==='ssheet-brush'){
+    STATE.schedBrush = el.getAttribute('data-brush');
+    var ssBtns = document.querySelectorAll('.ss-brush');
+    for(var ssi=0; ssi<ssBtns.length; ssi++){ ssBtns[ssi].classList.toggle('on', ssBtns[ssi].getAttribute('data-brush')===STATE.schedBrush); }
+    return;
+  } else if(action==='ssheet-cell'){
+    if(!STATE.schedBrush){ toast('Pilih kuas dulu di bar atas.'); return; }
+    schedSheetPaintCell(el, el.getAttribute('data-ym'), el.getAttribute('data-emp'), el.getAttribute('data-day'));
+    schedSheetQueueSave();
+    return;
+  } else if(action==='ssheet-fill-col'){
+    if(!STATE.schedBrush){ toast('Pilih kuas dulu di bar atas.'); return; }
+    var fcYm=el.getAttribute('data-ym'), fcDay=el.getAttribute('data-day');
+    var fcTds=document.querySelectorAll('.ss-cell[data-day="'+fcDay+'"][data-ym="'+fcYm+'"]');
+    for(var fci=0; fci<fcTds.length; fci++){ schedSheetPaintCell(fcTds[fci], fcYm, fcTds[fci].getAttribute('data-emp'), fcDay); }
+    schedSheetQueueSave();
+    return;
+  } else if(action==='ssheet-fill-row'){
+    if(!STATE.schedBrush){ toast('Pilih kuas dulu di bar atas.'); return; }
+    var frEmp=el.getAttribute('data-emp'), frYm=el.getAttribute('data-ym');
+    var frTds=document.querySelectorAll('.ss-cell[data-emp="'+frEmp+'"][data-ym="'+frYm+'"]');
+    for(var fri=0; fri<frTds.length; fri++){ schedSheetPaintCell(frTds[fri], frYm, frEmp, frTds[fri].getAttribute('data-day')); }
+    schedSheetQueueSave();
+    return;
   } else if(action==='sched-view'){
-    STATE.schedView = el.getAttribute('data-v')==='list' ? 'list' : 'cal';
+    var svV = el.getAttribute('data-v');
+    STATE.schedView = (svV==='list'||svV==='sheet') ? svV : 'cal';
     try{ localStorage.setItem('abcSchedView', STATE.schedView); }catch(x){}
     render();
   } else if(action==='osd-jump'){
@@ -18544,10 +18665,12 @@ document.addEventListener('click', function(e){
         saveDB().then(function(){ toast('Disetujui, diteruskan ke HR.'); render(); });
       } else if(sap.status==='pending_hr'){
         sap.status='approved'; sap.hrBy=(hrProfileTarget()&&hrProfileTarget().name)||'HR Admin'; sap.hrAccountId=SESSION.hrAccountId||null; sap.hrAsEmpId=SESSION.asEmpId||null; sap.hrDecisionAt=new Date().toISOString(); sap.updatedAt=sap.hrDecisionAt;
-        logActivity('Menyetujui final (HR) '+swapShortDesc(sap)+' milik "'+(sapEmp?sapEmp.name:'-')+'".');
-        addNotification({type:'emp', empId:sap.empId}, swapShortDesc(sap)+' disetujui. Jadwal akan disesuaikan HOD.', 'swap-request');
-        if(sap.mode==='peer' && sap.peerEmpId) addNotification({type:'emp', empId:sap.peerEmpId}, 'Tukar dengan '+(sapEmp?sapEmp.name:'rekan')+' telah disetujui.', 'swap-request');
-        saveDB().then(function(){ toast('Pengajuan tukar disetujui.'); render(); });
+        var swApplied = applySwapToSchedule(sap);
+        sap.applied = swApplied; sap.appliedAt = swApplied ? sap.hrDecisionAt : null;
+        logActivity('Menyetujui final (HR) '+swapShortDesc(sap)+' milik "'+(sapEmp?sapEmp.name:'-')+'".'+(swApplied?' Jadwal otomatis disesuaikan.':''));
+        addNotification({type:'emp', empId:sap.empId}, swApplied ? (swapShortDesc(sap)+' disetujui — jadwal Anda sudah otomatis disesuaikan.') : (swapShortDesc(sap)+' disetujui. Jadwal akan disesuaikan HOD.'), 'swap-request');
+        if(sap.mode==='peer' && sap.peerEmpId) addNotification({type:'emp', empId:sap.peerEmpId}, 'Tukar dengan '+(sapEmp?sapEmp.name:'rekan')+' telah disetujui'+(swApplied?' & jadwal sudah disesuaikan':'')+'.', 'swap-request');
+        saveDB().then(function(){ toast(swApplied ? 'Pengajuan tukar disetujui & jadwal disesuaikan.' : 'Pengajuan tukar disetujui.'); render(); });
       }
     }
   } else if(action==='swap-peer-reject' || action==='swap-reject'){
