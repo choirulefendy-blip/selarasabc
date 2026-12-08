@@ -2584,6 +2584,7 @@ var STATE = {
   sidebarOpen:false,
   selectedScheduleEmp:null,
   selectedHodDepartment:null,
+  selectedHodProperty:null,
   selectedAttendanceEmp:null,
   selectedHodEmp:null,
   payrollDetailEmp:null,
@@ -3259,6 +3260,7 @@ function seedData(){
     hr:{ username:'ilin', password:'hr123', email:'' },
     hrAccounts:[],
     departmentHods: {},
+    departmentHodProps: {},
     departments: DEFAULT_DEPARTMENTS.slice(),
     properties: DEFAULT_PROPERTIES.slice(),
     nextEmployeeSeq: 1,
@@ -3757,6 +3759,7 @@ function runDBMigrations(){
   });
   if(!DB.notifications) DB.notifications = [];
   if(!DB.hr){ DB.hr = DB.admin || {username:'ilin', password:'hr123'}; }
+  if(!DB.departmentHodProps) DB.departmentHodProps = {};
   if(!DB.departmentHods){
     DB.departmentHods = {};
     var legacyHodId = (DB.hodEmpId!==undefined ? DB.hodEmpId : null) || (DB.hod && DB.hod.empId) || null;
@@ -3900,10 +3903,37 @@ function getHodDepartments(empId){
 function isHOD(empId){
   return getHodDepartments(empId).length > 0;
 }
+/* ---- Cakupan PROPERTI per HOD (HR tentukan manual) ----
+   DB.departmentHodProps[dept][empId] = [properti...]. Kosong/tak ada = kelola SEMUA properti (default lama). */
+function getHodProperties(empId, dept){
+  var m = DB.departmentHodProps && DB.departmentHodProps[dept];
+  return (m && m[empId]) ? m[empId].slice() : [];
+}
+function setHodProperties(empId, dept, props){
+  DB.departmentHodProps = DB.departmentHodProps || {};
+  DB.departmentHodProps[dept] = DB.departmentHodProps[dept] || {};
+  if(props && props.length) DB.departmentHodProps[dept][empId] = props.slice();
+  else { delete DB.departmentHodProps[dept][empId]; if(!Object.keys(DB.departmentHodProps[dept]).length) delete DB.departmentHodProps[dept]; }
+}
+function hodIsPropScoped(empId, dept){ return getHodProperties(empId, dept).length > 0; }
+/* properti konkret yang bisa dipilih HOD untuk sebuah dept (scoped -> daftar itu; bebas -> semua properti) */
+function hodManagedPropsForDept(empId, dept){
+  var props = getHodProperties(empId, dept);
+  return props.length ? props : getProperties().slice();
+}
+function employeeInProperty(e, prop){ return !prop ? true : ((e.properties||[]).indexOf(prop)!==-1); }
+/* apakah HOD ini mengelola karyawan e (berdasar dept + cakupan properti) */
+function hodManagesEmployee(hodId, e){
+  if(!e) return false;
+  var depts = getHodDepartments(hodId);
+  if(depts.indexOf(e.department)===-1) return false;
+  var props = getHodProperties(hodId, e.department);
+  if(!props.length) return true; // bebas: semua properti
+  return (e.properties||[]).some(function(p){ return props.indexOf(p)!==-1; });
+}
 function getTeamForHod(empId){
-  var depts = getHodDepartments(empId);
-  if(depts.length===0) return [];
-  return activeEmployees().filter(function(e){ return depts.indexOf(e.department)!==-1; });
+  if(getHodDepartments(empId).length===0) return [];
+  return activeEmployees().filter(function(e){ return hodManagesEmployee(empId, e); });
 }
 function myDepartmentHasHod(empId){
   var e = getEmployee(empId);
@@ -4046,8 +4076,9 @@ function kpiCatalogModalHtml(dept){
   '</div>';
 }
 
-function getScheduleApproval(department, ym){
-  return (DB.scheduleApprovals||[]).find(function(a){ return a.department===department && a.ym===ym; }) || null;
+function getScheduleApproval(department, ym, property){
+  property = property || null;
+  return (DB.scheduleApprovals||[]).find(function(a){ return a.department===department && a.ym===ym && (a.property||null)===property; }) || null;
 }
 
 function nameInitials(name){
@@ -5861,12 +5892,18 @@ function manageHodModalHtml(emp){
   var checkboxes = depts.map(function(d, i){
     return '<div class="checkbox-row"><input type="checkbox" id="hodDept_'+i+'" '+(current.indexOf(d)!==-1?'checked':'')+'><label for="hodDept_'+i+'">'+escapeHtml(d)+'</label></div>';
   }).join('');
+  var curProps = []; current.forEach(function(d){ var p=getHodProperties(emp.id,d); if(p.length && !curProps.length) curProps = p; });
+  var props = getProperties();
+  var propBoxes = props.map(function(p, i){
+    return '<div class="checkbox-row"><input type="checkbox" id="hodProp_'+i+'" '+(curProps.indexOf(p)!==-1?'checked':'')+'><label for="hodProp_'+i+'">'+escapeHtml(p)+'</label></div>';
+  }).join('');
   return ''+
   '<div class="modal-overlay" data-action="overlay-close">'+
     '<div class="modal" data-stop="1">'+
       '<h3>Kelola HOD &mdash; '+escapeHtml(emp.name)+'</h3>'+
-      
-      '<div class="form-group">'+checkboxes+'</div>'+
+      '<div class="form-group"><label>Departemen yang dipimpin</label>'+checkboxes+'</div>'+
+      '<div class="form-group"><label>Properti yang dikelola <span class="muted" style="font-weight:400;">(kosongkan = semua properti)</span></label>'+propBoxes+
+        '<div class="muted" style="font-size:11.5px;margin-top:6px;line-height:1.5;">Contoh: untuk HOD Front Office PHM, centang <b>hanya</b> propertinya (mis. Padi Heritage) agar ia hanya mengatur jadwal &amp; mengelola staf Front Office di properti itu, bukan properti lain.</div></div>'+
       '<div class="modal-actions">'+
         '<button class="btn btn-secondary" data-action="close-modal">Batal</button>'+
         '<button class="btn btn-primary" data-action="save-hod-departments" data-id="'+emp.id+'">Simpan</button>'+
@@ -6221,7 +6258,7 @@ function renderHodKpiPageBase(){
     STATE.selectedHodDepartment = myDepts[0];
   }
   var dept = STATE.selectedHodDepartment;
-  var team = activeEmployees().filter(function(e){ return e.department===dept; });
+  var team = activeEmployees().filter(function(e){ return e.department===dept && (SESSION.role==='hod' ? hodManagesEmployee(SESSION.empId, e) : true); });
   if(team.length===0){
     return '<div class="card"><div class="empty-state">Belum ada staf aktif di departemen '+escapeHtml(dept)+'.</div></div>'+
       (myDepts.length>1 ? kpiDeptSelectorHtml(myDepts, dept) : '');
@@ -6364,7 +6401,15 @@ function renderSchedulePage(){
     STATE.selectedHodDepartment = myDepts[0];
   }
   var dept = STATE.selectedHodDepartment;
-  var deptEmployees = activeEmployees().filter(function(e){ return e.department===dept; });
+  // Cakupan properti: kalau HOD dibatasi properti tertentu, pilih salah satu (pemilih bila >1).
+  var propScoped = hodIsPropScoped(SESSION.empId, dept);
+  var managedProps = hodManagedPropsForDept(SESSION.empId, dept);
+  var selProp = null;
+  if(propScoped){
+    if(!STATE.selectedHodProperty || managedProps.indexOf(STATE.selectedHodProperty)===-1) STATE.selectedHodProperty = managedProps[0];
+    selProp = STATE.selectedHodProperty;
+  }
+  var deptEmployees = activeEmployees().filter(function(e){ return e.department===dept && employeeInProperty(e, selProp); });
 
   var deptSelector = myDepts.length > 1 ? (
     '<div class="toolbar" style="margin-top:0;"><div class="toolbar-left">'+
@@ -6374,12 +6419,22 @@ function renderSchedulePage(){
       '</select>'+
     '</div></div>'
   ) : '';
+  // Pemilih properti (hanya untuk HOD yang dibatasi & punya >1 properti)
+  var propSelector = (propScoped && managedProps.length > 1) ? (
+    '<div class="toolbar" style="margin-top:0;"><div class="toolbar-left">'+
+      '<label class="muted" style="font-size:12.5px;">Properti:</label>'+
+      '<select id="hodPropSelect" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+
+        managedProps.map(function(p){ return '<option value="'+escapeHtml(p)+'" '+(p===selProp?'selected':'')+'>'+escapeHtml(p)+'</option>'; }).join('')+
+      '</select>'+
+    '</div></div>'
+  ) : (propScoped ? '<div class="toolbar" style="margin-top:0;"><div class="toolbar-left"><span class="badge badge-info">Properti: '+escapeHtml(selProp)+'</span></div></div>' : '');
+  deptSelector = deptSelector + propSelector;
 
   if(deptEmployees.length===0){
-    return deptSelector+'<div class="card"><div class="empty-state">Belum ada karyawan aktif di departemen '+escapeHtml(dept)+'.</div></div>';
+    return deptSelector+'<div class="card"><div class="empty-state">Belum ada karyawan aktif di departemen '+escapeHtml(dept)+(selProp?' ('+escapeHtml(selProp)+')':'')+'.</div></div>';
   }
 
-  var approval = getScheduleApproval(dept, ym);
+  var approval = getScheduleApproval(dept, ym, selProp);
   var approvalMeta = approval ? (SCHEDULE_APPROVAL_META[approval.status] || SCHEDULE_APPROVAL_META.pending) : null;
 
   if(!STATE.patternDraft) STATE.patternDraft = defaultWeekPattern();
@@ -6403,14 +6458,14 @@ function renderSchedulePage(){
   '<div class="toolbar"><div class="toolbar-left">'+
   '</div>'+
     (aiEnabled() ? '<button class="btn btn-ai" data-action="ai-schedule" data-dept="'+escapeHtml(dept)+'"'+(STATE.aiSchedBusy?' disabled':'')+'>'+iconSvg('sparkles',15)+' '+(STATE.aiSchedBusy ? 'AI menyusun…' : 'Saran Jadwal AI')+'</button>' : '')+
-    '<button class="btn btn-secondary" data-action="submit-department-schedule-for-approval" data-dept="'+escapeHtml(dept)+'">Ajukan Jadwal Departemen ke HR</button>'+
+    '<button class="btn btn-secondary" data-action="submit-department-schedule-for-approval" data-dept="'+escapeHtml(dept)+'" data-prop="'+escapeHtml(selProp||'')+'">Ajukan Jadwal '+(selProp?escapeHtml(dept)+' '+escapeHtml(selProp):'Departemen')+' ke HR</button>'+
     (myDepts.length > 1 ? '<button class="btn btn-secondary" data-action="submit-all-schedules-for-approval">Ajukan Semua Departemen Saya</button>' : '')+
     '<button class="btn btn-secondary" data-action="download-team-schedule-pdf">Unduh Jadwal Tim (PDF)</button>'+
     '<button class="btn btn-ghost" data-action="osd-jump">'+iconSvg('calendar',15)+' Jadwal Departemen Lain</button>'+
   '</div>'+
   '<div class="card">'+
     '<div class="card-title" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">'+
-      '<span>'+(STATE.schedView==='sheet' ? 'Spreadsheet' : (STATE.schedView==='list' ? 'Tabel' : 'Kalender'))+' Jadwal Tim '+escapeHtml(dept)+' &mdash; '+monthLabel(ym)+'</span>'+
+      '<span>'+(STATE.schedView==='sheet' ? 'Spreadsheet' : (STATE.schedView==='list' ? 'Tabel' : 'Kalender'))+' Jadwal Tim '+escapeHtml(dept)+(selProp?' &middot; '+escapeHtml(selProp):'')+' &mdash; '+monthLabel(ym)+'</span>'+
       '<span class="sv-toggle no-print"><button type="button" class="'+(STATE.schedView==='cal'||!STATE.schedView?'on':'')+'" data-action="sched-view" data-v="cal">'+iconSvg('calendar',14)+' Kalender</button><button type="button" class="'+(STATE.schedView==='list'?'on':'')+'" data-action="sched-view" data-v="list">'+iconSvg('listCheck',14)+' Tabel</button><button type="button" class="'+(STATE.schedView==='sheet'?'on':'')+'" data-action="sched-view" data-v="sheet">'+iconSvg('grid',14)+' Spreadsheet</button></span>'+
       (approvalMeta ? '<span class="badge '+approvalMeta.cls+'">'+approvalMeta.label+'</span>' : '<span class="badge badge-neutral">Belum diajukan</span>')+
     '</div>'+
@@ -7508,8 +7563,11 @@ function renderStaffSchedule(){
   var me = getEmployee(empId), teamHtml = '';
   if(me && me.department){
     var dept = me.department;
-    var hodIds = getDepartmentHods(dept);
-    var team = activeEmployees().filter(function(e){ return e.department===dept; });
+    var myProps = me.properties || [];
+    // rekan sedepartemen yang berbagi properti dengan staf ini (kalau propertinya diisi)
+    var team = activeEmployees().filter(function(e){ return e.department===dept && (!myProps.length || (e.properties||[]).some(function(p){ return myProps.indexOf(p)!==-1; })); });
+    // HOD yang benar-benar mengelola staf ini (sesuai cakupan properti)
+    var hodIds = getDepartmentHods(dept).filter(function(id){ return hodManagesEmployee(id, me); });
     hodIds.forEach(function(id){ if(!team.some(function(e){ return e.id===id; })){ var h=getEmployee(id); if(h && h.active) team.push(h); } });
     if(team.length > 1 || hodIds.length > 0){
       team.sort(function(a,b){
@@ -9121,12 +9179,15 @@ function renderScheduleApprovalPage(){
 
   var rows = list.map(function(a){
     var meta = SCHEDULE_APPROVAL_META[a.status] || SCHEDULE_APPROVAL_META.pending;
-    var hodNames = getDepartmentHods(a.department).map(function(id){ var e=getEmployee(id); return e?e.name:'-'; }).join(', ');
+    var hodNames = getDepartmentHods(a.department).filter(function(id){
+      if(!a.property) return true; var pp=getHodProperties(id, a.department); return !pp.length || pp.indexOf(a.property)!==-1;
+    }).map(function(id){ var e=getEmployee(id); return e?e.name:'-'; }).join(', ');
     return '<tr>'+
       '<td>'+escapeHtml(a.department)+'<div class="muted" style="font-size:11px;">HOD: '+escapeHtml(hodNames||'-')+'</div></td>'+
+      '<td>'+(a.property?escapeHtml(a.property):'<span class="muted">Semua</span>')+'</td>'+
       '<td>'+monthLabel(a.ym)+'</td>'+
       '<td><span class="badge '+meta.cls+'">'+meta.label+'</span>'+(a.status==='rejected'&&a.hrNote?'<div class="muted" style="font-size:11px;margin-top:2px;">'+escapeHtml(a.hrNote)+'</div>':'')+'</td>'+
-      '<td><button class="btn btn-ghost btn-sm" data-action="view-schedule-calendar" data-dept="'+escapeHtml(a.department)+'" data-ym="'+a.ym+'">Lihat Kalender</button></td>'+
+      '<td><button class="btn btn-ghost btn-sm" data-action="view-schedule-calendar" data-dept="'+escapeHtml(a.department)+'" data-ym="'+a.ym+'" data-prop="'+escapeHtml(a.property||'')+'">Lihat Kalender</button></td>'+
       '<td>'+(a.status==='pending'
         ? '<button class="btn btn-ghost btn-sm" data-action="approve-schedule" data-id="'+a.id+'" style="color:var(--success);">Setujui</button> '+
           '<button class="btn btn-ghost btn-sm" data-action="reject-schedule" data-id="'+a.id+'" style="color:var(--danger);">Tolak</button>'
@@ -9139,9 +9200,9 @@ function renderScheduleApprovalPage(){
   return ''+
   '<div class="card card-blue">'+
     '<div class="card-title">Persetujuan Jadwal</div>'+
-    '<div class="card-sub">'+pendingCount+' jadwal departemen yang diajukan HOD menunggu persetujuan Anda.</div>'+
-    '<div class="table-wrap"><table><thead><tr><th>Departemen</th><th>Bulan</th><th>Status</th><th>Kalender</th><th>Aksi</th></tr></thead>'+
-    '<tbody>'+(rows || '<tr><td colspan="5" class="empty-state">Belum ada jadwal yang diajukan.</td></tr>')+'</tbody></table></div>'+
+    '<div class="card-sub">'+pendingCount+' jadwal yang diajukan HOD menunggu persetujuan Anda.</div>'+
+    '<div class="table-wrap"><table><thead><tr><th>Departemen</th><th>Properti</th><th>Bulan</th><th>Status</th><th>Kalender</th><th>Aksi</th></tr></thead>'+
+    '<tbody>'+(rows || '<tr><td colspan="6" class="empty-state">Belum ada jadwal yang diajukan.</td></tr>')+'</tbody></table></div>'+
   '</div>';
 }
 
@@ -9159,12 +9220,13 @@ function rejectScheduleModalHtml(approvalId){
   '</div>';
 }
 
-function teamCalendarModalHtml(department, ym){
-  var deptEmployees = activeEmployees().filter(function(e){ return e.department===department; });
+function teamCalendarModalHtml(department, ym, property){
+  property = property || null;
+  var deptEmployees = activeEmployees().filter(function(e){ return e.department===department && employeeInProperty(e, property); });
   return ''+
   '<div class="modal-overlay" data-action="overlay-close">'+
     '<div class="modal" data-stop="1" style="max-width:660px;">'+
-      '<h3>Kalender Jadwal Tim &mdash; '+escapeHtml(department)+'</h3>'+
+      '<h3>Kalender Jadwal Tim &mdash; '+escapeHtml(department)+(property?' &middot; '+escapeHtml(property):'')+'</h3>'+
       '<div class="card-sub">'+monthLabel(ym)+' &middot; '+deptEmployees.length+' staf aktif</div>'+
       renderTeamCalendarGrid(deptEmployees, ym, false)+
       '<div class="modal-actions">'+
@@ -9854,7 +9916,8 @@ function downloadTeamSchedulePDF(){
   if(!window.jspdf){ toast('Modul PDF belum siap, coba lagi beberapa saat.'); return; }
   var ym = STATE.currentMonth;
   var dept = STATE.selectedHodDepartment;
-  var emps = dept ? activeEmployees().filter(function(e){ return e.department===dept; }) : activeEmployees();
+  var selP = (SESSION.role==='hod' && dept && hodIsPropScoped(SESSION.empId, dept)) ? STATE.selectedHodProperty : null;
+  var emps = dept ? activeEmployees().filter(function(e){ return e.department===dept && employeeInProperty(e, selP); }) : activeEmployees();
   if(emps.length===0){ toast('Belum ada karyawan aktif.'); return; }
   var n = daysInMonth(ym);
   var jsPDF = window.jspdf.jsPDF;
@@ -14734,6 +14797,12 @@ function mergeLiveData(remote){
       if(!DB.departmentHods[dept] || !DB.departmentHods[dept].length) DB.departmentHods[dept] = (remote.departmentHods[dept]||[]).slice();
     });
   }
+  if(remote.departmentHodProps){ DB.departmentHodProps = DB.departmentHodProps || {};
+    Object.keys(remote.departmentHodProps).forEach(function(dept){
+      var rpm = remote.departmentHodProps[dept] || {}, lpm = DB.departmentHodProps[dept] = DB.departmentHodProps[dept] || {};
+      Object.keys(rpm).forEach(function(eid){ if(lpm[eid]===undefined) lpm[eid] = (rpm[eid]||[]).slice(); });
+    });
+  }
   /* karyawan: gabungkan tambah/ubah antar perangkat; penghapusan (tombstone) ikut tersebar & tidak hidup kembali */
   DB.deletedEmployees = DB.deletedEmployees || {};
   if(remote.deletedEmployees){ Object.keys(remote.deletedEmployees).forEach(function(id){
@@ -18066,10 +18135,13 @@ document.addEventListener('click', function(e){
       var cb = document.getElementById('hodDept_'+i);
       return cb && cb.checked;
     });
+    var selectedProps = getProperties().filter(function(p, i){
+      var cb = document.getElementById('hodProp_'+i); return cb && cb.checked;
+    });
     var beforeDepts = getHodDepartments(mgId);
-    beforeDepts.forEach(function(d){ if(selectedDepts.indexOf(d)===-1) removeHodFromDepartment(mgId, d); });
-    selectedDepts.forEach(function(d){ addHodToDepartment(mgId, d); });
-    logActivity('Mengatur HOD "'+mgEmpObj.name+'" untuk departemen: '+(selectedDepts.join(', ')||'(tidak ada)')+'.');
+    beforeDepts.forEach(function(d){ if(selectedDepts.indexOf(d)===-1){ removeHodFromDepartment(mgId, d); setHodProperties(mgId, d, []); } });
+    selectedDepts.forEach(function(d){ addHodToDepartment(mgId, d); setHodProperties(mgId, d, selectedProps); });
+    logActivity('Mengatur HOD "'+mgEmpObj.name+'" untuk departemen: '+(selectedDepts.join(', ')||'(tidak ada)')+(selectedProps.length?' · properti: '+selectedProps.join(', '):' · semua properti')+'.');
     saveDB().then(function(){ closeModal(); toast('Status HOD diperbarui.'); render(); });
   } else if(action==='delete-employee'){
     if(isHOD(el.getAttribute('data-id'))){
@@ -18153,43 +18225,50 @@ document.addEventListener('click', function(e){
     downloadTeamSchedulePDF();
   } else if(action==='submit-department-schedule-for-approval'){
     var subDept = el.getAttribute('data-dept');
+    var subProp = el.getAttribute('data-prop') || null;
     var subYm = STATE.currentMonth;
-    var existingSA = getScheduleApproval(subDept, subYm);
+    var subLabel = subDept + (subProp?' · '+subProp:'');
+    var existingSA = getScheduleApproval(subDept, subYm, subProp);
     if(existingSA){
       existingSA.status = 'pending';
       existingSA.submittedAt = new Date().toISOString();
       existingSA.hrNote = null;
     } else {
       DB.scheduleApprovals.push({
-        id: uid('SA'), department: subDept, ym: subYm, status:'pending',
+        id: uid('SA'), department: subDept, property: subProp, ym: subYm, status:'pending',
         submittedAt: new Date().toISOString(), submittedBy: currentActorLabel()
       });
     }
-    logActivity('Mengajukan jadwal departemen "'+subDept+'" bulan '+monthLabel(subYm)+' untuk persetujuan HR.');
-    addNotification({type:'hr'}, 'Jadwal departemen "'+subDept+'" bulan '+monthLabel(subYm)+' menunggu persetujuan Anda.', 'schedule-approval');
+    logActivity('Mengajukan jadwal "'+subLabel+'" bulan '+monthLabel(subYm)+' untuk persetujuan HR.');
+    addNotification({type:'hr'}, 'Jadwal "'+subLabel+'" bulan '+monthLabel(subYm)+' menunggu persetujuan Anda.', 'schedule-approval');
     saveDB().then(function(){ toast('Jadwal departemen diajukan ke HR.'); render(); });
   } else if(action==='submit-all-schedules-for-approval'){
     var subYmAll = STATE.currentMonth;
     var subDepts = getHodDepartments(SESSION.empId);
+    var subCount = 0, subLabels = [];
     subDepts.forEach(function(dept){
-      var existing = getScheduleApproval(dept, subYmAll);
-      if(existing){
-        existing.status = 'pending';
-        existing.submittedAt = new Date().toISOString();
-        existing.hrNote = null;
-      } else {
-        DB.scheduleApprovals.push({
-          id: uid('SA'), department: dept, ym: subYmAll, status:'pending',
-          submittedAt: new Date().toISOString(), submittedBy: currentActorLabel()
-        });
-      }
+      var props = hodIsPropScoped(SESSION.empId, dept) ? hodManagedPropsForDept(SESSION.empId, dept) : [null];
+      props.forEach(function(prop){
+        var existing = getScheduleApproval(dept, subYmAll, prop);
+        if(existing){
+          existing.status = 'pending';
+          existing.submittedAt = new Date().toISOString();
+          existing.hrNote = null;
+        } else {
+          DB.scheduleApprovals.push({
+            id: uid('SA'), department: dept, property: prop, ym: subYmAll, status:'pending',
+            submittedAt: new Date().toISOString(), submittedBy: currentActorLabel()
+          });
+        }
+        subCount++; subLabels.push(dept+(prop?' · '+prop:''));
+      });
     });
-    logActivity('Mengajukan jadwal '+subDepts.length+' departemen bulan '+monthLabel(subYmAll)+' untuk persetujuan HR.');
-    addNotification({type:'hr'}, 'Jadwal '+subDepts.length+' departemen ('+subDepts.join(', ')+') bulan '+monthLabel(subYmAll)+' menunggu persetujuan Anda.', 'schedule-approval');
+    logActivity('Mengajukan '+subCount+' jadwal bulan '+monthLabel(subYmAll)+' untuk persetujuan HR.');
+    addNotification({type:'hr'}, 'Jadwal '+subCount+' unit ('+subLabels.join(', ')+') bulan '+monthLabel(subYmAll)+' menunggu persetujuan Anda.', 'schedule-approval');
     saveDB().then(function(){ toast('Jadwal departemen diajukan ke HR.'); render(); });
   } else if(action==='view-schedule-calendar'){
-    var vcDept = el.getAttribute('data-dept'), vcYm = el.getAttribute('data-ym');
-    openModal(teamCalendarModalHtml(vcDept, vcYm));
+    var vcDept = el.getAttribute('data-dept'), vcYm = el.getAttribute('data-ym'), vcProp = el.getAttribute('data-prop') || null;
+    openModal(teamCalendarModalHtml(vcDept, vcYm, vcProp));
   } else if(action==='manage-kpi-catalog'){
     openModal(kpiCatalogModalHtml(el.getAttribute('data-dept')));
   } else if(action==='save-kpi-item'){
@@ -19824,6 +19903,12 @@ document.addEventListener('change', function(e){
   if(t.id==='otherSchedDept'){ STATE.otherSchedDept = t.value; render(); return; }
   if(t.id === 'hodDeptSelect'){
     STATE.selectedHodDepartment = t.value;
+    STATE.selectedHodProperty = null;
+    render();
+    return;
+  }
+  if(t.id === 'hodPropSelect'){
+    STATE.selectedHodProperty = t.value;
     render();
     return;
   }
