@@ -19,6 +19,7 @@ function click(w,sel){ var el=typeof sel==='string'?w.document.querySelector(sel
   w.saveDB=function(){ return Promise.resolve(true); };
 
   console.log('\n[Batas perangkat login]');
+  w.DB.settings.deviceLimit=true; // batas perangkat default MATI; nyalakan untuk menguji gerbang
   var cls=w.deviceCurrentClass(); var other=(cls==='mobile'?'desktop':'mobile');
   w.DB.loginDevices={};
   ok(w.deviceLoginGate('S1').ok===true, 'perangkat pertama (belum ada) boleh langsung login');
