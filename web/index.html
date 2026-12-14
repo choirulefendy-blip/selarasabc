@@ -2308,7 +2308,7 @@ function deviceTouch(isLogin){
 function deviceLoginRecorded(){ try{ if(deviceTouch(true)) saveDB(true); }catch(e){} }
 /* ---- Batas perangkat: maks 1 HP + 1 PC/browser per karyawan. Perangkat ke-3 butuh persetujuan HR ----
    Mencegah titip absen. 'cls': 'mobile' (HP/APK) atau 'desktop' (PC/laptop/browser). */
-function deviceLimitOn(){ return !(DB && DB.settings && DB.settings.deviceLimit===false); }
+function deviceLimitOn(){ return !!(DB && DB.settings && DB.settings.deviceLimit===true); }
 function deviceClassOf(d){ return d.cls || (d.mobile===false ? 'desktop' : 'mobile'); }
 function deviceCurrentClass(){ return describeDevice().mobile ? 'mobile' : 'desktop'; }
 function deviceApprovedActive(key){
@@ -3921,15 +3921,24 @@ function hodManagedPropsForDept(empId, dept){
   var props = getHodProperties(empId, dept);
   return props.length ? props : getProperties().slice();
 }
-function employeeInProperty(e, prop){ return !prop ? true : ((e.properties||[]).indexOf(prop)!==-1); }
+/* Aman-gagal: karyawan yang BELUM punya properti dianggap masuk semua properti,
+   supaya jadwal/tim tidak lenyap saat data properti belum lengkap diisi. */
+function employeeInProperty(e, prop){
+  if(!prop) return true;
+  var ps = (e && e.properties) || [];
+  if(!ps.length) return true;
+  return ps.indexOf(prop)!==-1;
+}
 /* apakah HOD ini mengelola karyawan e (berdasar dept + cakupan properti) */
 function hodManagesEmployee(hodId, e){
   if(!e) return false;
   var depts = getHodDepartments(hodId);
   if(depts.indexOf(e.department)===-1) return false;
   var props = getHodProperties(hodId, e.department);
-  if(!props.length) return true; // bebas: semua properti
-  return (e.properties||[]).some(function(p){ return props.indexOf(p)!==-1; });
+  if(!props.length) return true; // HOD bebas: semua properti
+  var ep = e.properties || [];
+  if(!ep.length) return true; // staf tanpa properti: jangan disembunyikan
+  return ep.some(function(p){ return props.indexOf(p)!==-1; });
 }
 function getTeamForHod(empId){
   if(getHodDepartments(empId).length===0) return [];
@@ -6411,14 +6420,16 @@ function renderSchedulePage(){
   }
   var deptEmployees = activeEmployees().filter(function(e){ return e.department===dept && employeeInProperty(e, selProp); });
 
-  var deptSelector = myDepts.length > 1 ? (
+  var deptSelector = (
     '<div class="toolbar" style="margin-top:0;"><div class="toolbar-left">'+
       '<label class="muted" style="font-size:12.5px;">Departemen:</label>'+
-      '<select id="hodDeptSelect" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+
-        myDepts.map(function(d){ return '<option value="'+d+'" '+(d===dept?'selected':'')+'>'+d+'</option>'; }).join('')+
-      '</select>'+
+      (myDepts.length > 1
+        ? '<select id="hodDeptSelect" style="padding:9px 14px;border:1px solid var(--border);border-radius:999px;background:var(--surface-container-low);font-weight:600;">'+
+            myDepts.map(function(d){ return '<option value="'+d+'" '+(d===dept?'selected':'')+'>'+d+'</option>'; }).join('')+
+          '</select>'
+        : '<span class="badge badge-info" style="font-size:12.5px;">'+escapeHtml(dept)+'</span>')+
     '</div></div>'
-  ) : '';
+  );
   // Pemilih properti (hanya untuk HOD yang dibatasi & punya >1 properti)
   var propSelector = (propScoped && managedProps.length > 1) ? (
     '<div class="toolbar" style="margin-top:0;"><div class="toolbar-left">'+
