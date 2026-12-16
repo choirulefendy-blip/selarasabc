@@ -2619,6 +2619,12 @@ function getAnnouncementDraft(){
 }
 var CHECKIN_STREAM = null;
 var CHECKIN_CAMERA_STATUS = 'idle'; /* idle | starting | ready | error */
+var CHECKIN_FACING = null; /* override sesi: 'user' (depan) | 'environment' (belakang); null = pakai setelan karyawan */
+function checkinFacing(){
+  if(CHECKIN_FACING) return CHECKIN_FACING;
+  var e = getEmployee(SESSION.asEmpId || SESSION.empId);
+  return (e && e.cameraFacing) || 'user';
+}
 
 var KPI_FILL_DRAFT = null;
 function getKpiFillDraft(empId, period){
@@ -2829,6 +2835,7 @@ function resetCheckinDraft(){
   stopCameraStream();
   CHECKIN_DRAFT = {photoDataUrl:null, location:null, locationStatus:'idle', condition:null};
   CHECKIN_CAMERA_STATUS = 'idle';
+  CHECKIN_FACING = null;
 }
 
 function stopCameraStream(){
@@ -2846,7 +2853,7 @@ function startCameraStream(){
     return;
   }
   CHECKIN_CAMERA_STATUS = 'starting';
-  navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}, audio:false}).then(function(stream){
+  navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:checkinFacing()}}, audio:false}).then(function(stream){
     CHECKIN_STREAM = stream;
     CHECKIN_CAMERA_STATUS = 'ready';
     render();
@@ -5885,6 +5892,10 @@ function employeeModalHtml(emp){
         '<div class="form-group"><label>Jatah cuti / periode (hari)</label><input type="number" min="0" id="f_leaveQuota" value="'+(e.leaveQuota!=null && e.leaveQuota!=='' ? e.leaveQuota : '')+'" placeholder="'+leaveQuotaDefault()+' (bawaan)"></div>'+
       '</div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_active" '+(e.active!==false?'checked':'')+'><label for="f_active">Status Aktif</label></div>'+
+      '<div class="form-group"><label>Kamera untuk Absen <span class="muted" style="font-weight:400;">(jika kamera depan bermasalah)</span></label><select id="f_cameraFacing">'+
+        '<option value="user" '+((e.cameraFacing||'user')==='user'?'selected':'')+'>Kamera Depan (default)</option>'+
+        '<option value="environment" '+(e.cameraFacing==='environment'?'selected':'')+'>Kamera Belakang</option>'+
+      '</select></div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_attExempt" '+(e.attExempt?'checked':'')+'><label for="f_attExempt">Boleh absen langsung tanpa verifikasi sidik jari / Face ID / email</label></div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_deviceExempt" '+(e.deviceExempt?'checked':'')+'><label for="f_deviceExempt">Bebas batas perangkat — boleh login dari perangkat mana saja tanpa persetujuan HR</label></div>'+
       '<div class="modal-actions">'+
@@ -7739,8 +7750,8 @@ function renderCheckinActionCard(type, label, locText, geoMatchHtml){
       '</div>';
   } else if(CHECKIN_CAMERA_STATUS==='error'){
     body = ''+
-      '<div class="empty-state">Tidak bisa mengakses kamera. Izinkan akses kamera untuk situs ini di pengaturan browser, lalu coba lagi.</div>'+
-      '<div style="text-align:center;margin-top:10px;"><button class="btn btn-primary" data-action="retry-checkin-camera">Coba Lagi</button></div>';
+      '<div class="empty-state">Tidak bisa mengakses kamera. Jika kamera <b>depan</b> bermasalah, coba <b>Ganti Kamera</b> ke belakang. Atau izinkan akses kamera untuk situs ini di pengaturan browser, lalu coba lagi.</div>'+
+      '<div style="text-align:center;margin-top:10px;"><button class="btn btn-primary" data-action="retry-checkin-camera">Coba Lagi</button> <button class="btn btn-secondary" data-action="checkin-switch-camera">&#8635; Ganti Kamera</button></div>';
   } else {
     body = ''+
       '<div class="ck-cam">'+
@@ -7752,6 +7763,7 @@ function renderCheckinActionCard(type, label, locText, geoMatchHtml){
         (CHECKIN_CAMERA_STATUS==='ready'
           ? '<button class="btn btn-primary" data-action="capture-checkin-photo">Ambil Foto</button>'
           : '<span class="muted">Membuka kamera...</span>')+
+        '<div style="margin-top:9px;"><button class="btn btn-ghost btn-sm" data-action="checkin-switch-camera">&#8635; '+(checkinFacing()==='user'?'Pakai Kamera Belakang':'Pakai Kamera Depan')+'</button></div>'+
       '</div>';
   }
   var mapPreview = CHECKIN_DRAFT.locationStatus==='ok' ? osmEmbedHtml(CHECKIN_DRAFT.location, 150) : '';
@@ -18034,6 +18046,9 @@ document.addEventListener('click', function(e){
       var navItems = navItemsFor(SESSION.role).map(function(it){ return it.v; });
       if(notif.link && navItems.indexOf(notif.link)!==-1){
         STATE.view = notif.link;
+        if(notif.link==='schedule-approval' && !(DB.scheduleApprovals||[]).some(function(a){ return a.status==='pending'; })){
+          toast('Pengajuan jadwal ini tidak ditemukan — mungkin sudah diproses atau datanya tertimpa aplikasi versi lama. Minta HOD mengajukan ulang bila perlu.');
+        }
       }
       saveDB(true).then(function(){ render(); });
     }
@@ -18109,7 +18124,8 @@ document.addEventListener('click', function(e){
       leaveQuota:document.getElementById('f_leaveQuota').value==='' ? null : Math.max(0, +document.getElementById('f_leaveQuota').value||0),
       active:document.getElementById('f_active').checked,
       attExempt:(document.getElementById('f_attExempt') ? document.getElementById('f_attExempt').checked : (id&&getEmployee(id)&&getEmployee(id).attExempt)||false),
-      deviceExempt:(document.getElementById('f_deviceExempt') ? document.getElementById('f_deviceExempt').checked : (id&&getEmployee(id)&&getEmployee(id).deviceExempt)||false)
+      deviceExempt:(document.getElementById('f_deviceExempt') ? document.getElementById('f_deviceExempt').checked : (id&&getEmployee(id)&&getEmployee(id).deviceExempt)||false),
+      cameraFacing:(document.getElementById('f_cameraFacing') ? document.getElementById('f_cameraFacing').value : (id&&getEmployee(id)&&getEmployee(id).cameraFacing) || 'user')
     };
     data.updatedAt = new Date().toISOString();
     var fPass = document.getElementById('f_password').value;
@@ -18918,6 +18934,11 @@ document.addEventListener('click', function(e){
     CHECKIN_CAMERA_STATUS = 'idle';
     render();
   } else if(action==='retry-checkin-camera'){
+    CHECKIN_CAMERA_STATUS = 'idle';
+    render();
+  } else if(action==='checkin-switch-camera'){
+    CHECKIN_FACING = (checkinFacing()==='user') ? 'environment' : 'user';
+    stopCameraStream();
     CHECKIN_CAMERA_STATUS = 'idle';
     render();
   } else if(action==='retry-checkin-location'){
