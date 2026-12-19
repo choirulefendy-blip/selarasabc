@@ -2207,7 +2207,7 @@ function aiScheduleApply(){
   DB.schedules[P.ym] = DB.schedules[P.ym] || {};
   ids.forEach(function(id){
     var cur = DB.schedules[P.ym][id] = DB.schedules[P.ym][id] || {};
-    Object.keys(P.plan[id]).forEach(function(d){ if(schedKind(cur[d])==='unset'){ cur[d] = P.plan[id][d]; n++; } });
+    Object.keys(P.plan[id]).forEach(function(d){ if(schedKind(cur[d])==='unset'){ cur[d] = schedStamp(P.plan[id][d]); n++; } });
   });
   logActivity('Menerapkan saran jadwal AI untuk tim '+P.dept+' bulan '+monthLabel(P.ym)+' ('+n+' sel).');
   ids.forEach(function(id){ if(id!==SESSION.empId) addNotification({type:'emp', empId:id}, 'Jadwal Anda bulan '+monthLabel(P.ym)+' diperbarui oleh HOD.', 'my-schedule'); });
@@ -3247,9 +3247,9 @@ function applyWeeklyPatternToMonth(db, ym, empId, pattern){
     var cur = db.schedules[ym][empId][d];
     if(cur && cur.type==='libur' && (cur.cuti || cur.leave)) continue;   /* jangan timpa cuti/sakit/izin */
     if(p && p.type==='kerja'){
-      db.schedules[ym][empId][d] = {type:'kerja', start:p.start, end:p.end};
+      db.schedules[ym][empId][d] = schedStamp({type:'kerja', start:p.start, end:p.end});
     } else {
-      db.schedules[ym][empId][d] = {type:'libur'};
+      db.schedules[ym][empId][d] = schedStamp({type:'libur'});
     }
   }
 }
@@ -4117,12 +4117,14 @@ function schedEntryFor(kind, start, end){
   if(kind==='sakit' || kind==='izin') return {type:'libur', leave:kind};
   return {type:'libur'};
 }
+/* Beri stempel waktu edit pada sel jadwal supaya merge antar-perangkat bisa pakai "terbaru menang" */
+function schedStamp(cell){ if(cell && typeof cell==='object') cell.u = new Date().toISOString(); return cell; }
 /* ---- Terapkan pengajuan tukar ke jadwal (dipanggil saat HR menyetujui final) ---- */
 function dateToYmDay(s){ if(!s || !/^\d{4}-\d{2}-\d{2}/.test(String(s))) return null; return { ym:s.slice(0,7), day:parseInt(s.slice(8,10),10) }; }
 function schedGetCell(ym, eid, day){ return (DB.schedules && DB.schedules[ym] && DB.schedules[ym][eid]) ? DB.schedules[ym][eid][day] : undefined; }
 function schedSetCell(ym, eid, day, val){
   DB.schedules = DB.schedules || {}; DB.schedules[ym] = DB.schedules[ym] || {}; DB.schedules[ym][eid] = DB.schedules[ym][eid] || {};
-  if(val===undefined || val===null) delete DB.schedules[ym][eid][day]; else DB.schedules[ym][eid][day] = val;
+  if(val===undefined || val===null) delete DB.schedules[ym][eid][day]; else DB.schedules[ym][eid][day] = schedStamp(val);
 }
 /* tukar isi sel jadwal (eidA, tanggalA) dengan (eidB, tanggalB) */
 function schedSwapCells(eidA, dateA, eidB, dateB){
@@ -14810,7 +14812,14 @@ function mergeLiveData(remote){
       var rym = remote.schedules[ym] || {}, lym = DB.schedules[ym] = DB.schedules[ym] || {};
       Object.keys(rym).forEach(function(eid){
         var rE = rym[eid] || {}, lE = lym[eid] = lym[eid] || {};
-        Object.keys(rE).forEach(function(day){ if(lE[day] === undefined) lE[day] = rE[day]; });
+        Object.keys(rE).forEach(function(day){
+        var rc = rE[day], lc = lE[day];
+        if(lc === undefined){ lE[day] = rc; return; }   /* hari baru dari perangkat lain: isi */
+        /* dua-duanya ada: sel dengan stempel edit (u) paling baru menang; sel tanpa u dianggap paling lama,
+           jadi sel lama/rata tidak akan menimpa edit baru, tapi edit baru HOD akan menimpa versi lama HR */
+        var ru = (rc && rc.u) || '', lu = (lc && lc.u) || '';
+        if(ru > lu) lE[day] = rc;
+      });
       });
     });
   }
@@ -18237,7 +18246,7 @@ document.addEventListener('click', function(e){
       adSelectedIds.forEach(function(id){
         DB.schedules[ymD] = DB.schedules[ymD] || {};
         DB.schedules[ymD][id] = DB.schedules[ymD][id] || {};
-        DB.schedules[ymD][id][d] = schedEntryFor(adType, adStart, adEnd);
+        DB.schedules[ymD][id][d] = schedStamp(schedEntryFor(adType, adStart, adEnd));
       });
     });
     var adDateTxt = adStartDateStr===adEndDateFinal ? formatDateID(adStartDateStr) : formatDateID(adStartDateStr)+' - '+formatDateID(adEndDateFinal);
@@ -18653,7 +18662,7 @@ document.addEventListener('click', function(e){
           var ym = y+'-'+pad2(m);
           DB.schedules[ym] = DB.schedules[ym] || {};
           DB.schedules[ym][apReq.empId] = DB.schedules[ym][apReq.empId] || {};
-          DB.schedules[ym][apReq.empId][d] = /sakit/i.test(apReq.type||'') ? {type:'libur', leave:'sakit'} : (/izin/i.test(apReq.type||'') ? {type:'libur', leave:'izin'} : {type:'libur', cuti:true});
+          DB.schedules[ym][apReq.empId][d] = schedStamp(/sakit/i.test(apReq.type||'') ? {type:'libur', leave:'sakit'} : (/izin/i.test(apReq.type||'') ? {type:'libur', leave:'izin'} : {type:'libur', cuti:true}));
         });
         logActivity('Menyetujui final (tahap HR) '+apReq.type+' milik "'+apEmpName+'" ('+apDateTxt+').');
         addNotification({type:'emp', empId:apReq.empId}, 'Pengajuan '+apReq.type+' Anda ('+apDateTxt+') disetujui.', 'leave-request');
