@@ -2864,7 +2864,7 @@ function startCameraStream(){
   });
 }
 
-function captureFromVideo(videoEl, maxDim, quality){
+function captureFromVideo(videoEl, maxDim, quality, stampLines){
   var w = videoEl.videoWidth || 480, h = videoEl.videoHeight || 480;
   var scale = Math.min(1, maxDim / Math.max(w,h));
   var canvas = document.createElement('canvas');
@@ -2872,7 +2872,46 @@ function captureFromVideo(videoEl, maxDim, quality){
   canvas.height = Math.max(1, Math.round(h*scale));
   var ctx = canvas.getContext('2d');
   ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+  if(stampLines && stampLines.length) drawPhotoStamp(ctx, canvas.width, canvas.height, stampLines);
   return canvas.toDataURL('image/jpeg', quality||0.6);
+}
+/* Cap timestamp pada foto yang diambil langsung dari kamera aplikasi (bukti absen, dll) */
+function drawPhotoStamp(ctx, W, H, lines){
+  var pad = Math.max(6, Math.round(W/55));
+  var fs = Math.max(9, Math.round(W/26));
+  ctx.font = '700 '+fs+'px Arial, Helvetica, sans-serif';
+  var maxw = W - pad*2, widest = 0, i;
+  for(i=0;i<lines.length;i++){ var m = ctx.measureText(lines[i]).width; if(m>widest) widest = m; }
+  if(widest > maxw) fs = Math.max(8, Math.floor(fs*maxw/widest));
+  var lh = Math.round(fs*1.35), bandH = pad*2 + lh*lines.length;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, H-bandH, W, bandH);
+  ctx.textBaseline = 'top';
+  ctx.font = '700 '+fs+'px Arial, Helvetica, sans-serif';
+  for(i=0;i<lines.length;i++){
+    var y = H-bandH+pad+i*lh;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillText(lines[i], pad+1, y+1);
+    ctx.fillStyle = '#fff'; ctx.fillText(lines[i], pad, y);
+  }
+  ctx.restore();
+}
+/* Baris cap untuk bukti absen: tanggal, jam (detik), dan lokasi */
+function checkinStampLines(now, loc){
+  var days = ['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
+  var smon = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  var line0 = days[now.getDay()]+', '+now.getDate()+' '+smon[now.getMonth()]+' '+now.getFullYear()+
+    ' · '+pad2(now.getHours())+':'+pad2(now.getMinutes())+':'+pad2(now.getSeconds())+' WIB';
+  var lines = [line0];
+  if(loc && loc.lat!=null){
+    lines.push('Lokasi '+Number(loc.lat).toFixed(5)+', '+Number(loc.lng).toFixed(5)+' (±'+Math.round(loc.accuracy||0)+' m)');
+    var gm = matchOfficeLocation(loc);
+    if(gm && gm.name) lines.push(gm.name + (gm.withinRange ? '' : ' — luar radius'));
+  } else {
+    lines.push('Lokasi belum terdeteksi');
+  }
+  lines.push('ABC Selaras');
+  return lines;
 }
 
 /* ---------------------------- UTILITIES ---------------------------- */
@@ -11497,7 +11536,7 @@ function appVerCmp(a, b){
   for(var i=0;i<n;i++){ var x = parseInt(pa[i]||'0',10)||0, y = parseInt(pb[i]||'0',10)||0; if(x<y) return -1; if(x>y) return 1; }
   return 0;
 }
-function forceUpdateOn(){ return !!(DB && DB.settings && DB.settings.forceUpdate); }
+function forceUpdateOn(){ return !(DB && DB.settings && DB.settings.forceUpdate===false); }
 function requiredMinAppVersion(){ return (DB && DB.settings && DB.settings.minAppVersion) ? String(DB.settings.minAppVersion).trim() : ''; }
 function forceUpdateApkUrl(){ return (DB && DB.settings && DB.settings.apkUrl && String(DB.settings.apkUrl).trim()) ? String(DB.settings.apkUrl).trim() : ((STATE.updateInfo && STATE.updateInfo.url) || APK_DOWNLOAD_URL); }
 function forceUpdateBlocked(){
@@ -18931,7 +18970,7 @@ document.addEventListener('click', function(e){
     var videoEl2 = document.getElementById('checkinVideo');
     if(!videoEl2 || !CHECKIN_STREAM){ toast('Kamera belum siap.'); return; }
     try{
-      CHECKIN_DRAFT.photoDataUrl = captureFromVideo(videoEl2, 480, 0.6);
+      CHECKIN_DRAFT.photoDataUrl = captureFromVideo(videoEl2, 480, 0.6, checkinStampLines(new Date(), CHECKIN_DRAFT.location));
       stopCameraStream();
       render();
     }catch(err){
@@ -19258,7 +19297,7 @@ document.addEventListener('click', function(e){
       DB.attendance[ymCk][empIdCk] = DB.attendance[ymCk][empIdCk] || {};
       var rec = DB.attendance[ymCk][empIdCk][dayCk] || {};
       if(ckType==='in'){
-        rec.checkIn = timeCk; rec.checkInLoc = draftLoc; rec.checkInHasPhoto = true;
+        rec.checkIn = timeCk; rec.checkInAt = nowCk.toISOString(); rec.checkInLoc = draftLoc; rec.checkInHasPhoto = true;
         rec.checkInPhotoKey = result.key; rec.checkInPhotoUrl = result.url;
         rec.condition = draftCondition;
         rec.checkInGeo = draftGeoMatch;
@@ -19266,7 +19305,7 @@ document.addEventListener('click', function(e){
         if(draftVerify) rec.checkInVerify = draftVerify;
       } else {
         if(draftVerify) rec.checkOutVerify = draftVerify;
-        rec.checkOut = timeCk; rec.checkOutLoc = draftLoc; rec.checkOutHasPhoto = true;
+        rec.checkOut = timeCk; rec.checkOutAt = nowCk.toISOString(); rec.checkOutLoc = draftLoc; rec.checkOutHasPhoto = true;
         rec.checkOutPhotoKey = result.key; rec.checkOutPhotoUrl = result.url;
         var rkToday = todayISO();
         rkLines.forEach(function(e){ addRekapEntry(empIdCk, {title:e.title, note:e.note, priority:e.priority, status:e.status, date:rkToday, source:'absen-pulang'}); });
@@ -19307,6 +19346,9 @@ document.addEventListener('click', function(e){
       var bodyHtml = results.map(function(r){
         var loc = r.type==='in' ? rec2.checkInLoc : rec2.checkOutLoc;
         var time = r.type==='in' ? rec2.checkIn : rec2.checkOut;
+        var atIso = r.type==='in' ? rec2.checkInAt : rec2.checkOutAt;
+        var fullTs = time;
+        if(atIso){ var _dd = new Date(atIso); if(!isNaN(_dd)){ fullTs = _dd.getDate()+' '+MONTHS_ID[_dd.getMonth()]+' '+_dd.getFullYear()+', '+pad2(_dd.getHours())+':'+pad2(_dd.getMinutes())+' WIB'; } }
         var geo = r.type==='in' ? rec2.checkInGeo : rec2.checkOutGeo;
         var vrf = r.type==='in' ? rec2.checkInVerify : rec2.checkOutVerify;
         var mk = r.type==='in' ? rec2.checkInMock : rec2.checkOutMock;
@@ -19319,7 +19361,7 @@ document.addEventListener('click', function(e){
         var noteHtml = (r.type==='out' && rec2.checkOutNote) ? '<div class="card-sub" style="margin-top:8px;"><strong>Catatan Pekerjaan:</strong> '+escapeHtml(rec2.checkOutNote)+'</div>' : '';
         var condMeta = {sehat:{label:'Sehat',cls:'badge-success'}, kurang_sehat:{label:'Kurang Sehat',cls:'badge-warning'}, sakit:{label:'Sakit',cls:'badge-danger'}};
         var conditionHtml = (r.type==='in' && rec2.condition && condMeta[rec2.condition]) ? '<div class="card-sub" style="margin-top:8px;"><strong>Kondisi:</strong> <span class="badge '+condMeta[rec2.condition].cls+'">'+condMeta[rec2.condition].label+'</span></div>' : '';
-        return '<div style="margin-bottom:16px;"><strong>'+(r.type==='in'?'Absen Masuk':'Absen Pulang')+' &mdash; '+time+'</strong><br>'+
+        return '<div style="margin-bottom:16px;"><strong>'+(r.type==='in'?'Absen Masuk':'Absen Pulang')+' &mdash; '+escapeHtml(fullTs)+'</strong><br>'+
           (r.data ? '<img src="'+r.data+'" style="max-width:100%;border-radius:16px;margin-top:6px;">' : '<div class="muted">Foto tidak ditemukan.</div>')+
           (loc ? osmEmbedHtml(loc, 150)+'<div style="margin-top:4px;"><a href="'+mapsLink(loc)+'" target="_blank" rel="noopener" style="font-size:12px;">Buka di Google Maps</a></div>' : '<div class="muted" style="margin-top:6px;">Lokasi tidak tersedia.</div>')+
           geoHtml+
