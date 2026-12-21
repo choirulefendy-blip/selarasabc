@@ -14883,6 +14883,19 @@ function mergeLiveData(remote){
     var empMerged = mergeById(DB.employees, remote.employees, function(e){ return e.updatedAt || e.joinDate || ''; });
     DB.employees = empMerged.filter(function(e){ var t = DB.deletedEmployees[e.id]; return !(t && String(t) >= String(e.updatedAt||'')); });
   }
+  /* preset shift & lokasi kantor: gabungkan antar perangkat supaya tambahan tidak hilang tertimpa
+     salinan lama; penghapusan pakai tombstone (deleted*) agar item yang dihapus tidak hidup lagi */
+  [['shiftPresets','deletedShiftPresets'],['officeLocations','deletedOfficeLocations']].forEach(function(pair){
+    var listKey = pair[0], delKey = pair[1];
+    DB[delKey] = DB[delKey] || {};
+    if(remote[delKey]) Object.keys(remote[delKey]).forEach(function(id){
+      if(String(remote[delKey][id]||'') > String(DB[delKey][id]||'')) DB[delKey][id] = remote[delKey][id];
+    });
+    if(remote[listKey]){
+      var m = mergeById(DB[listKey], remote[listKey], function(x){ return x.updatedAt || ''; });
+      DB[listKey] = m.filter(function(x){ var t = DB[delKey][x.id]; return !(t && String(t) >= String(x.updatedAt||'')); });
+    }
+  });
   if(remote.accCats){ DB.accCats = DB.accCats || {}; Object.keys(remote.accCats).forEach(function(pr){
     var cur = DB.accCats[pr] || [];
     (remote.accCats[pr]||[]).forEach(function(c){ if(cur.indexOf(c)===-1) cur.push(c); });
@@ -19605,7 +19618,7 @@ document.addEventListener('click', function(e){
     if(!newShiftName){ toast('Isi nama shift.'); return; }
     if(!newShiftStart || !newShiftEnd){ toast('Isi jam masuk dan jam pulang.'); return; }
     DB.shiftPresets = DB.shiftPresets || [];
-    DB.shiftPresets.push({id: uid('SP'), name:newShiftName, start:newShiftStart, end:newShiftEnd});
+    DB.shiftPresets.push({id: uid('SP'), name:newShiftName, start:newShiftStart, end:newShiftEnd, updatedAt: new Date().toISOString()});
     logActivity('Menambahkan preset shift "'+newShiftName+'" ('+newShiftStart+'-'+newShiftEnd+').');
     saveDB().then(function(){ toast('Preset shift ditambahkan.'); render(); });
   } else if(action==='delete-shift-preset'){
@@ -19613,6 +19626,7 @@ document.addEventListener('click', function(e){
     var delShift = findShiftPreset(delShiftId);
     if(!delShift) return;
     if(confirm('Hapus preset shift "'+delShift.name+'"? Jadwal yang sudah memakai jam ini tidak akan berubah.')){
+      DB.deletedShiftPresets = DB.deletedShiftPresets || {}; DB.deletedShiftPresets[delShiftId] = new Date().toISOString();
       DB.shiftPresets = getShiftPresets().filter(function(p){ return p.id!==delShiftId; });
       logActivity('Menghapus preset shift "'+delShift.name+'".');
       saveDB().then(function(){ toast('Preset shift dihapus.'); render(); });
@@ -19627,7 +19641,7 @@ document.addEventListener('click', function(e){
     if(!newLocLat || !newLocLng || isNaN(newLocLat) || isNaN(newLocLng)){ toast('Isi latitude dan longitude yang valid.'); return; }
     if(!newLocAddress){ toast('Isi alamat.'); return; }
     DB.officeLocations = DB.officeLocations || [];
-    DB.officeLocations.push({id: uid('LOC'), name:newLocName, lat:newLocLat, lng:newLocLng, address:newLocAddress, radius:newLocRadius});
+    DB.officeLocations.push({id: uid('LOC'), name:newLocName, lat:newLocLat, lng:newLocLng, address:newLocAddress, radius:newLocRadius, updatedAt: new Date().toISOString()});
     logActivity('Menambahkan lokasi kantor "'+newLocName+'".');
     saveDB().then(function(){ toast('Lokasi kantor ditambahkan.'); render(); });
   } else if(action==='delete-office-location'){
@@ -19635,6 +19649,7 @@ document.addEventListener('click', function(e){
     var delLoc = (DB.officeLocations||[]).find(function(l){ return l.id===delLocId; });
     if(!delLoc) return;
     if(confirm('Hapus lokasi kantor "'+delLoc.name+'"? Data absensi yang sudah tercatat tidak akan berubah.')){
+      DB.deletedOfficeLocations = DB.deletedOfficeLocations || {}; DB.deletedOfficeLocations[delLocId] = new Date().toISOString();
       DB.officeLocations = (DB.officeLocations||[]).filter(function(l){ return l.id!==delLocId; });
       logActivity('Menghapus lokasi kantor "'+delLoc.name+'".');
       saveDB().then(function(){ toast('Lokasi kantor dihapus.'); render(); });

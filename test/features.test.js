@@ -162,6 +162,10 @@ function login(w, who){
   /* ---------------- ABSEN TELAT / LUAR JANGKAUAN ---------------- */
   console.log('\n[Notifikasi absen]');
   w.DB.officeLocations = [{id:'L1', name:'Briggs Inn Batu', lat:-7.9010474, lng:112.5586311, address:'Batu', radius:150}];
+  /* officeLocations kini di-merge union antar-perangkat; nonaktifkan lokasi bawaan (loc1-3) lewat tombstone
+     seperti HR menghapusnya, supaya hanya Batu yang dianggap dalam jangkauan untuk pengujian ini */
+  w.DB.deletedOfficeLocations = {loc1:'2099-01-01T00:00:00.000Z', loc2:'2099-01-01T00:00:00.000Z', loc3:'2099-01-01T00:00:00.000Z'};
+  await w.saveDB(true);
   async function doCheckin(empId, loc, type){
     w.DB.settings.attVerify=false; await login(w, empId); await nav(w, 'checkin');
     w.CHECKIN_DRAFT.photoDataUrl = 'data:image/jpeg;base64,AAAA';
