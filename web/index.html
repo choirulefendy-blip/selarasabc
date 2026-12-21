@@ -3864,7 +3864,7 @@ function loadDB(){
       } else {
         DB = seedData();
       }
-      runDBMigrations();
+      runDBMigrations(); syncResetBase();
       var wasOffline = STATE.offline;
       STATE.offline = false;
       STATE.loaded = true;
@@ -3877,7 +3877,7 @@ function loadDB(){
       var cache = offlineCacheGet();
       if(cache){
         /* buka dengan data terakhir di perangkat (hanya baca) dan terus coba sambung ulang */
-        try{ DB = JSON.parse(cache.value); runDBMigrations(); STATE.loaded = true; STATE.loadError = false; STATE.offline = true; STATE.offlineAt = cache.at; offlineRetryLoop(); return; }catch(e){}
+        try{ DB = JSON.parse(cache.value); runDBMigrations(); syncResetBase(); STATE.loaded = true; STATE.loadError = false; STATE.offline = true; STATE.offlineAt = cache.at; offlineRetryLoop(); return; }catch(e){}
       }
       STATE.loaded = false;
       STATE.loadError = true;
@@ -3890,14 +3890,14 @@ function loadDB(){
     } else {
       DB = seedData();
     }
-    runDBMigrations();
+    runDBMigrations(); syncResetBase();
     STATE.loaded = true;
     STATE.loadError = false;
     return saveDB(true);
   }).catch(function(err){
     console.error('Gagal memuat data lokal', err);
     DB = seedData();
-    runDBMigrations();
+    runDBMigrations(); syncResetBase();
     STATE.loaded = true;
     STATE.loadError = false;
     return saveDB(true);
@@ -3905,6 +3905,9 @@ function loadDB(){
 }
 
 function saveDB(silent){
+  /* catat dulu apa yang diubah/dihapus di perangkat ini (stempel & tombstone) supaya
+     salinan lama di perangkat lain tidak bisa menimpa atau menghidupkannya lagi */
+  try{ syncStampLocal(); }catch(e){ console.error('syncStampLocal', e); }
   if(STATE.offline){
     if(!silent) toast('Sedang offline: perubahan belum bisa disimpan. Coba lagi setelah koneksi pulih.');
     return Promise.reject(new Error('offline'));
@@ -4250,6 +4253,45 @@ function renderScheduleCalendar(empId, ym){
     '</div>';
 }
 
+/* ---------- SHIFT MALAM (melewati tengah malam) ----------
+   Absen selalu memakai tanggal MULAI shift. Shift 23:00-07:00 tanggal 20 tetap tercatat di
+   tanggal 20 walau absen pulang dilakukan tanggal 21 pukul 07:00, jadi setelah 00:00 absen masuk
+   semalam tidak "hilang" dan absen pulang menempel ke catatan yang benar. */
+var OVERNIGHT_OUT_GRACE_MIN = 300;   /* absen pulang masih bisa sampai 5 jam setelah jadwal selesai */
+function schedCrossesMidnight(s){
+  if(!s || s.type!=='kerja' || !s.start || !s.end) return false;
+  return timeToMinutes(s.end) <= timeToMinutes(s.start);
+}
+function attDayParts(dt){
+  var ym = dt.getFullYear()+'-'+pad2(dt.getMonth()+1);
+  return {ym:ym, day:dt.getDate(), iso:ym+'-'+pad2(dt.getDate()), prev:false};
+}
+/* Hari absen yang sedang aktif bagi karyawan pada waktu 'now'. prev:true = masih shift kemarin. */
+function attendanceDayFor(empId, now){
+  now = now || new Date();
+  var t = attDayParts(now), yd = attDayParts(new Date(now.getFullYear(), now.getMonth(), now.getDate()-1));
+  var recOf = function(p){ return (DB.attendance && DB.attendance[p.ym] && DB.attendance[p.ym][empId] && DB.attendance[p.ym][empId][p.day]) || null; };
+  var tRec = recOf(t);
+  if(tRec && tRec.checkIn) return t;                       /* sudah mulai absen hari ini */
+  var yRec = recOf(yd);
+  var ys = (DB.schedules && DB.schedules[yd.ym] && DB.schedules[yd.ym][empId] && DB.schedules[yd.ym][empId][yd.day]) || null;
+  var night = schedCrossesMidnight(ys);
+  var nowAbs = 1440 + now.getHours()*60 + now.getMinutes();   /* menit sejak 00:00 kemarin */
+  if(yRec && yRec.checkIn && !yRec.checkOut){
+    /* sesi kemarin masih terbuka: absen pulang tetap untuk shift kemarin sampai batas waktunya */
+    var endAbs = (ys && ys.type==='kerja' && ys.end) ? timeToMinutes(ys.end) + (night ? 1440 : 0)
+      : timeToMinutes(yRec.checkIn) + 480;                     /* tanpa jadwal: anggap shift 8 jam */
+    if(nowAbs <= endAbs + OVERNIGHT_OUT_GRACE_MIN){ yd.prev = true; return yd; }
+  }
+  if(night && !(yRec && yRec.checkIn)){
+    /* belum absen masuk shift malam kemarin dan sekarang sudah lewat 00:00: masih paruh awal
+       shift -> dicatat sebagai masuk (telat) shift kemarin, bukan absen hari baru */
+    var sAbs = timeToMinutes(ys.start), eAbs = timeToMinutes(ys.end) + 1440;
+    if(nowAbs < sAbs + Math.floor((eAbs - sAbs)/2)){ yd.prev = true; return yd; }
+  }
+  return t;
+}
+
 function getMatchDay(empId, ym, day){
   var wd = weekdayOf(ym, day);
   var sched = DB.schedules[ym] && DB.schedules[ym][empId] ? DB.schedules[ym][empId][day] : null;
@@ -4284,6 +4326,8 @@ function getMatchDay(empId, ym, day){
   var startMin = timeToMinutes(sched.start);
   var grace = DB.settings.gracePeriodMinutes || 0;
   var inMin = timeToMinutes(att.checkIn);
+  /* shift malam: masuk setelah 00:00 (mis. 00:20 untuk shift 23:00) = telat, bukan datang awal */
+  if(schedCrossesMidnight(sched) && inMin < startMin - 360) inMin += 1440;
   var lateBy = inMin - startMin - grace;
   var flex = flexInfo(empId, att, sched);
   if(lateBy > 0){
@@ -6077,7 +6121,7 @@ function workedHours(att, isToday){
   var a = hmToMin(att.checkIn); if(a===null) return 0;
   var b;
   if(att.checkOut){ b = hmToMin(att.checkOut); if(b===null) return 0; if(b<a) b += 1440; }
-  else if(isToday){ var n = new Date(); b = n.getHours()*60+n.getMinutes(); }
+  else if(isToday){ var n = new Date(); b = n.getHours()*60+n.getMinutes(); if(b<a) b += 1440; }
   else return 0;
   return Math.max(0, (b-a)/60);
 }
@@ -6878,9 +6922,7 @@ function importAttendanceSpreadsheet(file){
         var checkIn = excelValueToTime(row[2]);
         var checkOut = row.length>3 ? excelValueToTime(row[3]) : null;
         if(!checkIn){ skipped++; return; }
-        DB.attendance[ym] = DB.attendance[ym] || {};
-        DB.attendance[ym][emp.id] = DB.attendance[ym][emp.id] || {};
-        DB.attendance[ym][emp.id][dayInfo.d] = {checkIn:checkIn, checkOut:checkOut};
+        attWriteManual(ym, emp.id, dayInfo.d, checkIn, checkOut);
         imported++;
       });
       saveDB().then(function(){
@@ -7480,7 +7522,7 @@ function workTimerState(inHm, outHm, targetMin){
   var nowSec = now.getHours()*3600 + now.getMinutes()*60 + now.getSeconds();
   var endSec, running = !outHm;
   if(outHm){ var o = hmToMin(outHm); endSec = (o===null ? nowSec : o*60); if(endSec < inMin*60) endSec += 86400; }
-  else endSec = nowSec;
+  else { endSec = nowSec; if(endSec < inMin*60) endSec += 86400; }   /* shift malam yang masih berjalan lewat 00:00 */
   var sec = Math.max(0, endSec - inMin*60);
   var phase = sec >= OT*60 ? 'overtime' : (sec >= TG*60 ? 'target' : 'work');
   return {sec:sec, running:running, phase:phase, inMin:inMin, target:TG, ot:OT};
@@ -7674,8 +7716,10 @@ function renderStaffAttendance(){
 function renderCheckinPage(){
   var empId = SESSION.empId;
   var now = new Date();
-  var ym = now.getFullYear()+'-'+pad2(now.getMonth()+1);
-  var day = now.getDate();
+  /* hari absen aktif: setelah 00:00, shift malam yang belum absen pulang tetap memakai tanggal mulainya */
+  var aDay = attendanceDayFor(empId, now);
+  var ym = aDay.ym;
+  var day = aDay.day;
   var att = (DB.attendance[ym] && DB.attendance[ym][empId] && DB.attendance[ym][empId][day]) || null;
   var hasIn = att && att.checkIn;
   var hasOut = att && att.checkOut;
@@ -7713,13 +7757,13 @@ function renderCheckinPage(){
 
   var summaryCard = ''+
   '<div class="card">'+
-    '<div class="card-title">Absensi Hari Ini</div>'+
-    '<div class="card-sub">'+formatDateID(todayISO())+'</div>'+
+    '<div class="card-title">'+(aDay.prev ? 'Absensi Shift Malam (berjalan)' : 'Absensi Hari Ini')+'</div>'+
+    '<div class="card-sub">'+formatDateID(aDay.iso)+(aDay.prev ? ' &middot; shift dimulai kemarin; absen pulang tetap dicatat di tanggal mulai shift' : '')+'</div>'+
     '<div class="grid grid-2">'+
       '<div class="stat-card"><div class="label">Jam Masuk</div><div class="value" style="font-size:20px;">'+(hasIn?att.checkIn:'&mdash;')+'</div>'+(hasIn&&att.checkInHasPhoto?'<div class="sub">Foto &amp; lokasi tersimpan</div>':'')+'</div>'+
       '<div class="stat-card"><div class="label">Jam Pulang</div><div class="value" style="font-size:20px;">'+(hasOut?att.checkOut:'&mdash;')+'</div>'+(hasOut&&att.checkOutHasPhoto?'<div class="sub">Foto &amp; lokasi tersimpan</div>':'')+'</div>'+
     '</div>'+
-    (hasIn ? workTimerHtml(att, todayISO(), true) : '')+
+    (hasIn ? workTimerHtml(att, aDay.iso, true) : '')+
   '</div>';
 
   var actionCard;
@@ -10265,6 +10309,30 @@ function downloadKpiRecordPDF(empId, period){
 }
 
 /* ---------------------------- EVENT HANDLING ---------------------------- */
+/* Tulis absensi dari HR (form koreksi / impor): jam masuk-pulang diganti, tapi foto bukti, lokasi,
+   kondisi, dll. yang sudah ada TIDAK dihapus. Stempel edit (u) hanya dipasang bila benar-benar
+   berubah, supaya koreksi HR menang atas salinan lama di HP staf (dan hari yang tidak diubah tidak
+   ikut "menang" atas absen pulang staf yang baru masuk). Hapus = tombstone agar tidak bangkit lagi. */
+function attWriteManual(ym, empId, day, checkIn, checkOut){
+  DB.attendance[ym] = DB.attendance[ym] || {};
+  DB.attendance[ym][empId] = DB.attendance[ym][empId] || {};
+  var cur = DB.attendance[ym][empId][day];
+  var now = new Date().toISOString();
+  if(!checkIn){
+    if(!cur) return false;
+    delete DB.attendance[ym][empId][day];
+    DB.attDeleted = DB.attDeleted || {};
+    DB.attDeleted[ym] = DB.attDeleted[ym] || {};
+    DB.attDeleted[ym][empId] = DB.attDeleted[ym][empId] || {};
+    DB.attDeleted[ym][empId][day] = now;
+    return true;
+  }
+  if(cur && cur.checkIn===checkIn && (cur.checkOut||null)===(checkOut||null)) return false;
+  var rec = cur || {};
+  rec.checkIn = checkIn; rec.checkOut = checkOut || null; rec.u = now;
+  DB.attendance[ym][empId][day] = rec;
+  return true;
+}
 function readAttendanceFormIntoDB(empId, ym){
   DB.attendance[ym] = DB.attendance[ym] || {};
   DB.attendance[ym][empId] = DB.attendance[ym][empId] || {};
@@ -10276,13 +10344,7 @@ function readAttendanceFormIntoDB(empId, ym){
     if(!inEl) return;
     var day = inEl.getAttribute('data-day');
     var outEl = tr.querySelector('[data-role="att-out"]');
-    var checkIn = inEl.value || null;
-    var checkOut = outEl.value || null;
-    if(checkIn){
-      DB.attendance[ym][empId][day] = {checkIn:checkIn, checkOut:checkOut};
-    } else {
-      delete DB.attendance[ym][empId][day];
-    }
+    attWriteManual(ym, empId, day, inEl.value || null, (outEl && outEl.value) || null);
   });
 }
 
@@ -11390,11 +11452,16 @@ function myActivityItems(){
       }
       if(rec.checkIn){
         var m = getMatchDay(SESSION.empId, ym, parseInt(day,10));
-        items.push({ts:stamp(rec.checkIn), kind:'absen', warn:(m.lateMinutes>0 || (rec.checkInGeo && !rec.checkInGeo.withinRange)),
+        /* waktu asli (ISO) bila ada; shift malam yang masuk setelah 00:00 jatuh di hari berikutnya */
+        var tsIn = rec.checkInAt ? Date.parse(rec.checkInAt) : stamp(rec.checkIn);
+        if(!rec.checkInAt && m.sched && schedCrossesMidnight(m.sched) && timeToMinutes(rec.checkIn) < timeToMinutes(m.sched.start) - 360) tsIn += 86400000;
+        items.push({ts:tsIn, kind:'absen', warn:(m.lateMinutes>0 || (rec.checkInGeo && !rec.checkInGeo.withinRange)),
           text:'Absen masuk pukul '+rec.checkIn+(m.lateMinutes>0?' · Telat '+m.lateMinutes+' menit':(m.flexLateRaw ? ' · Masuk +'+m.flexLateRaw+' menit, '+fmtTargetLbl(m.flex && m.flex.targetMin)+' terpenuhi' : ' · Tepat waktu'))+geoText(rec.checkInGeo)});
       }
       if(rec.checkOut){
-        items.push({ts:stamp(rec.checkOut), kind:'absen', warn:!!(rec.checkOutGeo && !rec.checkOutGeo.withinRange),
+        var tsOut = rec.checkOutAt ? Date.parse(rec.checkOutAt) : stamp(rec.checkOut);
+        if(!rec.checkOutAt && rec.checkIn && timeToMinutes(rec.checkOut) < timeToMinutes(rec.checkIn)) tsOut += 86400000;   /* pulang lewat 00:00 */
+        items.push({ts:tsOut, kind:'absen', warn:!!(rec.checkOutGeo && !rec.checkOutGeo.withinRange),
           text:'Absen pulang pukul '+rec.checkOut+geoText(rec.checkOutGeo)+(rec.checkOutNote?' · Catatan: '+rec.checkOutNote:'')});
       }
     });
@@ -11755,6 +11822,12 @@ function nsCardMode(empId, now){
   now = now || new Date();
   var nowMin = now.getHours()*60 + now.getMinutes();
   var base = new Date(now.getTime()); base.setHours(12,0,0,0);
+  /* shift malam kemarin (mis. 23:00-07:00) yang masih berlangsung setelah 00:00 */
+  var yd = nsDayInfo(empId, new Date(base.getTime()-86400000));
+  if(yd.kind==='kerja'){
+    var yst = nsHmToMin(yd.sched.start), yen = nsHmToMin(yd.sched.end);
+    if(yen <= yst && nowMin < yen) return {today:true, phase:'during', nowMin:nowMin, prevShift:true};
+  }
   var td = nsDayInfo(empId, base);
   var phase = 'off';
   if(td.kind==='kerja'){
@@ -11772,21 +11845,22 @@ function nextScheduleCardHtml(emp){
   if(!emp) return '';
   var now = STATE.nscNow ? new Date(STATE.nscNow) : new Date();   /* nscNow: hanya untuk pengujian */
   var mode = nsCardMode(emp.id, now);
-  STATE.nscModeKey = todayISO()+'|'+mode.today+'|'+mode.phase;
+  STATE.nscModeKey = todayISO()+'|'+mode.today+'|'+mode.phase+'|'+(mode.prevShift?1:0);
   var base = new Date(now.getTime()); base.setHours(12,0,0,0);
-  var off = mode.today ? 0 : 1;
+  var off = mode.prevShift ? -1 : (mode.today ? 0 : 1);   /* prevShift: mulai dari shift malam kemarin */
   var days = [], i;
   for(i=off;i<=14+off;i++){ var dt = new Date(base.getTime()+i*86400000); days.push(nsDayInfo(emp.id, dt)); }
   var tm = days[0], next = null;
   for(i=1;i<days.length;i++){ if(days[i].kind==='kerja'){ next = days[i]; break; } }
   var dayName = function(x){ return DAY_SHORT_ID[x.wd]; };
   var evs = (DB.agenda||[]).filter(function(e){ return agendaVisible(e) && e.date===tm.iso; }).sort(function(a,b){ return String(a.startTime||'').localeCompare(String(b.startTime||'')); });
-  var title = mode.today ? 'Jadwal Hari Ini' : 'Jadwal Besok';
+  var title = mode.prevShift ? 'Shift Malam Berlangsung' : (mode.today ? 'Jadwal Hari Ini' : 'Jadwal Besok');
   var sub;
   if(tm.kind==='kerja'){
     var shiftTxt = tm.sched.shift ? ' &middot; '+escapeHtml(tm.sched.shift) : '';
     if(mode.phase==='during'){
-      var attT = wrTodayAtt ? (SESSION.empId===emp.id ? wrTodayAtt() : null) : null;
+      var actT = SESSION.empId===emp.id ? attendanceDayFor(emp.id) : null;
+      var attT = actT ? ((DB.attendance[actT.ym] && DB.attendance[actT.ym][emp.id] && DB.attendance[actT.ym][emp.id][actT.day]) || null) : null;
       sub = 'Shift'+(tm.sched.shift ? ' '+escapeHtml(tm.sched.shift) : '')+' sedang berlangsung, pulang pukul <b>'+escapeHtml(tm.sched.end)+'</b>.'+(attT && attT.checkIn ? ' Kamu absen masuk pukul <b>'+escapeHtml(attT.checkIn)+'</b>.' : ' Belum absen masuk, segera absen ya.');
     } else if(mode.phase==='before'){
       var left = nsHmToMin(tm.sched.start) - mode.nowMin, lh = Math.floor(left/60), lm = left%60;
@@ -11885,23 +11959,28 @@ function wrTodayAtt(){
   var t = todayParts(), a = DB.attendance && DB.attendance[t.ym] && DB.attendance[t.ym][SESSION.empId];
   return a ? a[t.day] || null : null;
 }
-function wrNativeId(){ return parseInt(todayISO().replace(/-/g,''),10) % 2000000000; }
+function wrNativeId(iso){ return parseInt(String(iso||todayISO()).replace(/-/g,''),10) % 2000000000; }
 function workReminderSync(){
   if(!SESSION.role || SESSION.role==='hr' || !SESSION.empId || !STATE.loaded) return;
-  var a = wrTodayAtt(), ln = nativeLocalNotif(), iso = todayISO();
+  /* sesi aktif: shift malam yang lewat 00:00 tetap memakai catatan & tanggal mulai shift,
+     supaya pengingat absen pulang tidak terhapus tepat tengah malam */
+  var act = attendanceDayFor(SESSION.empId), ln = nativeLocalNotif(), iso = act.iso;
+  var a = (DB.attendance && DB.attendance[act.ym] && DB.attendance[act.ym][SESSION.empId] && DB.attendance[act.ym][SESSION.empId][act.day]) || null;
   if(!a || !a.checkIn || a.checkOut){
-    if(STATE.wrKey && STATE.wrKey!=='none'){ if(ln && isNativeApp()){ try{ ln.cancel({notifications:[{id:wrNativeId()}]}); }catch(e){} } }
+    if(STATE.wrKey && STATE.wrKey!=='none'){ if(ln && isNativeApp()){ try{ ln.cancel({notifications:[{id:wrNativeId(STATE.wrIso||iso)}, {id:wrNativeId()}]}); }catch(e){} } }
     STATE.wrKey = 'none';
     return;
   }
   var wrTg = targetMinFor(SESSION.empId, iso), wrL = fmtTargetLbl(wrTg);
-  var hm = String(a.checkIn).split(':'), due = new Date(); due.setHours(+hm[0]||0, (+hm[1]||0) + wrTg, 0, 0);
+  var hm = String(a.checkIn).split(':'), due = new Date(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10)); due.setHours(+hm[0]||0, (+hm[1]||0) + wrTg, 0, 0);
+  if(act.prev && (+hm[0]||0) < 12) due.setDate(due.getDate()+1);   /* masuk setelah 00:00 utk shift malam kemarin */
   var key = iso+'_'+a.checkIn+'_'+wrTg;
   if(STATE.wrKey!==key){
     STATE.wrKey = key;
     if(ln && isNativeApp() && due.getTime() > Date.now()+5000){
       nativeNotifChannel();
-      try{ ln.schedule({notifications:[{id:wrNativeId(), title:'Sudah '+wrL+' kerja', body:'Jangan lupa Absen Pulang dan isi Rekap Kerja hari ini.', channelId:'selaras_alert', schedule:{at:due, allowWhileIdle:true}}]}); }catch(e){}
+      STATE.wrIso = iso;
+      try{ ln.schedule({notifications:[{id:wrNativeId(iso), title:'Sudah '+wrL+' kerja', body:'Jangan lupa Absen Pulang dan isi Rekap Kerja hari ini.', channelId:'selaras_alert', schedule:{at:due, allowWhileIdle:true}}]}); }catch(e){}
     }
   }
   if(Date.now() >= due.getTime()){
@@ -14816,6 +14895,212 @@ function mergeById(localArr, remoteArr, stampOf){
   return Object.keys(map).map(function(k){ return map[k]; });
 }
 
+/* ======================= SINKRON GENERIK ANTAR-PERANGKAT =======================
+   Semua data ada di satu blob, jadi perangkat yang memegang salinan lama bisa (a) menimpa
+   perubahan terbaru orang lain, atau (b) menghidupkan lagi data yang sudah dihapus.
+   Mesin ini bekerja otomatis untuk SEMUA tombol, tanpa mengubah tiap handler:
+   - Saat saveDB, perubahan dideteksi dengan membandingkan data sekarang terhadap SYNC_BASE
+     (kondisi terakhir yang sudah tersinkron dengan server).
+   - Daftar ber-id (SYNC_LISTS): item yang berubah diberi updatedAt baru; id yang hilang
+     dicatat sebagai tombstone DB.syncDeleted[daftar][id] supaya tidak bangkit lagi.
+   - Pengaturan (SYNC_CFG, angka = kedalaman bagian):
+       * mode bagian (settings, company, hr, notifPrefs, banners): tiap bagian yang berubah
+         diberi stempel di DB.syncAt; saat merge, stempel paling baru menang per bagian.
+       * mode item (SYNC_ELEM, isinya daftar): tiap ITEM diberi stempel tambah/hapus di
+         DB.syncEl, jadi dua admin yang menambah di daftar yang sama tidak saling membuang,
+         dan item yang dihapus tidak dihidupkan lagi oleh salinan lama.
+   - Data lama / HP yang masih APK lama (tanpa stempel): perilaku lama tiap data dipertahankan
+     (SYNC_TIE), supaya tambahan dari HP lama tidak hilang selama masa transisi. */
+var SYNC_SEP = '\u0001';
+var SYNC_LISTS = ['todos','announcements','articles','projects','timesheets','agenda','accJournals','accPOs','accPetty','sops','notifBroadcasts','notifSchedules','assets','signatures','chatGroups','perfCycles','perfEntries','recruitTests','recruitApplicants','leaveRequests','swapRequests','overtimeRequests','formRequests','kpiRecords','scheduleApprovals','hrAccounts'];
+var SYNC_STAMP_ONLY = ['employees','shiftPresets','officeLocations'];   /* sudah punya tombstone sendiri */
+var SYNC_CFG = {settings:1, company:1, hr:1, notifPrefs:2, banners:0, kpiDefinitions:1, otherAllowances:2, otherDeductions:2, departments:0, properties:0, departmentHods:1, departmentHodProps:2, accCats:1};
+var SYNC_ELEM = {kpiDefinitions:1, otherAllowances:1, otherDeductions:1, departments:1, properties:1, departmentHods:1, departmentHodProps:1, accCats:1};
+/* aturan bila belum ada stempel sama sekali: union = gabungkan isi daftar; fillEmpty = isi dari
+   server bila di sini kosong; fill (bawaan) = isi bila di sini belum ada */
+var SYNC_TIE = {accCats:'union', departments:'union', properties:'union', kpiDefinitions:'union', otherAllowances:'union', otherDeductions:'union', departmentHods:'fillEmpty', departmentHodProps:'fill'};
+var SYNC_BASE = null;
+var SYNC_TOMBSTONE_DAYS = 180;
+
+function syncHash(s){ var h = 5381, i = s.length; while(i){ h = ((h<<5) + h) ^ s.charCodeAt(--i); } return (h>>>0).toString(36)+':'+s.length; }
+function syncFlat(v, depth, path, out){
+  if(depth>0 && v && typeof v==='object' && !Array.isArray(v)){
+    Object.keys(v).forEach(function(k){ syncFlat(v[k], depth-1, path+SYNC_SEP+k, out); });
+  } else if(v!==undefined){ out[path] = JSON.stringify(v); }
+  return out;
+}
+function syncKeyPaths(map, k){ return Object.keys(map||{}).filter(function(p){ return p===k || p.indexOf(k+SYNC_SEP)===0; }); }
+/* isi sebuah daftar -> {kunciItem: {j: json, i: urutan}}; null bila bukan daftar */
+function syncElems(json){
+  if(json===undefined) return {};
+  var arr; try{ arr = JSON.parse(json); }catch(e){ return null; }
+  if(!Array.isArray(arr)) return null;
+  var out = {};
+  arr.forEach(function(x, i){
+    var ek = (x && typeof x==='object' && x.id!=null) ? 'id:'+x.id : 'v:'+JSON.stringify(x);
+    if(!out[ek]) out[ek] = {j: JSON.stringify(x), i: i};
+  });
+  return out;
+}
+function syncItemStamp(x){ return (x && (x.updatedAt || x.deletedAt || x.decidedAt || x.hrDecidedAt || x.hrDecisionAt || x.submittedAt || x.createdAt)) || ''; }
+function syncSnapshot(){
+  var b = {lists:{}, cfg:{}, el:{}};
+  if(!DB) return b;
+  SYNC_LISTS.concat(SYNC_STAMP_ONLY).forEach(function(k){
+    var m = {};
+    (Array.isArray(DB[k]) ? DB[k] : []).forEach(function(x){ if(x && x.id!=null) m[x.id] = syncHash(JSON.stringify(x)); });
+    b.lists[k] = m;
+  });
+  Object.keys(SYNC_CFG).forEach(function(k){
+    var f = syncFlat(DB[k], SYNC_CFG[k], k, {}), h = {};
+    Object.keys(f).forEach(function(p){
+      h[p] = syncHash(f[p]);
+      if(SYNC_ELEM[k]){ var es = syncElems(f[p]); if(es){ var eh = {}; Object.keys(es).forEach(function(ek){ eh[ek] = syncHash(es[ek].j); }); b.el[p] = eh; } }
+    });
+    b.cfg[k] = h;
+  });
+  return b;
+}
+/* tandai kondisi sekarang sebagai "sudah tersinkron" (dipanggil setelah load & setelah merge) */
+function syncResetBase(){ SYNC_BASE = syncSnapshot(); }
+/* catat perubahan & penghapusan lokal sejak sinkron terakhir (dipanggil di awal saveDB).
+   Sidik data dihitung sekali; hasilnya langsung menjadi titik sinkron baru. */
+function syncStampLocal(){
+  if(!DB) return;
+  if(!SYNC_BASE){ syncResetBase(); return; }
+  var now = new Date().toISOString(), base = SYNC_BASE, cur = syncSnapshot();
+  DB.syncAt = DB.syncAt || {}; DB.syncDeleted = DB.syncDeleted || {}; DB.syncEl = DB.syncEl || {};
+  SYNC_LISTS.concat(SYNC_STAMP_ONLY).forEach(function(k){
+    var bm = base.lists[k] || {}, cm = cur.lists[k] || {};
+    (Array.isArray(DB[k]) ? DB[k] : []).forEach(function(x){
+      if(!x || x.id==null) return;
+      if(bm[x.id]!==undefined && bm[x.id]!==cm[x.id]){ x.updatedAt = now; cm[x.id] = syncHash(JSON.stringify(x)); }   /* diubah */
+    });
+    if(SYNC_LISTS.indexOf(k)!==-1){
+      Object.keys(bm).forEach(function(id){ if(cm[id]===undefined){ (DB.syncDeleted[k] = DB.syncDeleted[k] || {})[id] = now; } });   /* dihapus */
+    }
+  });
+  Object.keys(SYNC_CFG).forEach(function(k){
+    var bh = base.cfg[k] || {}, ch = cur.cfg[k] || {};
+    var ps = {}; Object.keys(ch).forEach(function(p){ ps[p] = 1; }); Object.keys(bh).forEach(function(p){ ps[p] = 1; });
+    if(SYNC_ELEM[k]){
+      Object.keys(ps).forEach(function(p){
+        if(ch[p]!==undefined && !cur.el[p]) return;                 /* bukan daftar: abaikan */
+        var ce = cur.el[p] || {}, be = base.el[p] || {};
+        var ev = function(ek, on){ (DB.syncEl[p] = DB.syncEl[p] || {})[ek] = {t: now, on: on}; };
+        Object.keys(ce).forEach(function(ek){ if(be[ek]!==ce[ek]) ev(ek, true); });   /* ditambah / diubah */
+        Object.keys(be).forEach(function(ek){ if(ce[ek]===undefined) ev(ek, false); }); /* dihapus */
+      });
+      return;
+    }
+    Object.keys(ps).forEach(function(p){ if(bh[p]!==ch[p]) DB.syncAt[p] = now; });
+  });
+  SYNC_BASE = cur;
+}
+function syncEmptyJson(j){ return j===undefined || j==='[]' || j==='{}' || j==='null' || j==='""'; }
+/* gabungan dua daftar (JSON): objek ber-id per id (urutan lokal dulu), nilai biasa per isi */
+function syncUnionJson(lj, rj){
+  var l, r; try{ l = JSON.parse(lj); r = JSON.parse(rj); }catch(e){ return null; }
+  if(!Array.isArray(l) || !Array.isArray(r)) return null;
+  var seen = {}, out = [];
+  l.concat(r).forEach(function(x){ var key = (x && typeof x==='object' && x.id!=null) ? 'id:'+x.id : 'v:'+JSON.stringify(x); if(!seen[key]){ seen[key] = 1; out.push(x); } });
+  return JSON.stringify(out);
+}
+function syncSetPath(k, p, val){
+  var parts = p.split(SYNC_SEP);
+  if(parts.length===1){ if(val===undefined) delete DB[k]; else DB[k] = val; return; }
+  var o = (DB[k] && typeof DB[k]==='object' && !Array.isArray(DB[k])) ? DB[k] : (DB[k] = {});
+  for(var i=1;i<parts.length-1;i++){
+    var nx = o[parts[i]];
+    o = (nx && typeof nx==='object' && !Array.isArray(nx)) ? nx : (o[parts[i]] = {});
+  }
+  var last = parts[parts.length-1];
+  if(val===undefined) delete o[last]; else o[last] = val;
+}
+/* aturan lama (tanpa stempel) untuk satu bagian; true bila nilai lokal diubah */
+function syncTieMerge(k, p, lj, rj){
+  var tie = SYNC_TIE[k] || 'fill';
+  if(rj===undefined || lj===rj) return;
+  if(tie==='union' && lj!==undefined){
+    var u = syncUnionJson(lj, rj);
+    if(u!==null && u!==lj) syncSetPath(k, p, JSON.parse(u));
+    if(u!==null) return;
+  }
+  var fill = tie==='fill' ? lj===undefined : syncEmptyJson(lj);
+  if(fill && !syncEmptyJson(rj)) syncSetPath(k, p, JSON.parse(rj));
+}
+/* gabungkan pengaturan: per bagian (stempel terbaru menang) atau per item (SYNC_ELEM) */
+function syncMergeCfg(remote){
+  var lAt = DB.syncAt = DB.syncAt || {}, rAt = remote.syncAt || {};
+  var lEl = DB.syncEl = DB.syncEl || {}, rEl = remote.syncEl || {};
+  var cut = new Date(Date.now() - SYNC_TOMBSTONE_DAYS*86400000).toISOString();
+  Object.keys(SYNC_CFG).forEach(function(k){
+    var d = SYNC_CFG[k];
+    var forceRemote = (k==='banners' && SESSION.role!=='hr');   /* staf tidak pernah mengubah banner: selalu ikut server */
+    var lf = syncFlat(DB[k], d, k, {}), rf = syncFlat(remote[k], d, k, {}), paths = {};
+    Object.keys(lf).forEach(function(p){ paths[p] = 1; });
+    Object.keys(rf).forEach(function(p){ paths[p] = 1; });
+    if(SYNC_ELEM[k]){
+      syncKeyPaths(lEl, k).concat(syncKeyPaths(rEl, k)).forEach(function(p){ paths[p] = 1; });
+      Object.keys(paths).forEach(function(p){
+        var le = syncElems(lf[p]), re = syncElems(rf[p]), lev = lEl[p] || {}, rev = rEl[p] || {};
+        if(le===null || re===null){ syncTieMerge(k, p, lf[p], rf[p]); return; }
+        if(!Object.keys(lev).length && !Object.keys(rev).length){ syncTieMerge(k, p, lf[p], rf[p]); return; }
+        /* urutan: item lokal dulu, lalu item yang hanya ada di server (urutan server) */
+        var order = Object.keys(le).sort(function(a,b){ return le[a].i - le[b].i; });
+        Object.keys(re).sort(function(a,b){ return re[a].i - re[b].i; }).forEach(function(ek){ if(!le[ek]) order.push(ek); });
+        var evKeys = {}; Object.keys(lev).concat(Object.keys(rev)).forEach(function(ek){ evKeys[ek] = 1; });
+        var out = [], mergedEv = {};
+        order.forEach(function(ek){ delete evKeys[ek]; });
+        order.concat(Object.keys(evKeys)).forEach(function(ek){
+          var a = lev[ek], b = rev[ek], win = null, on, j;
+          if(a && b) win = String(b.t) > String(a.t) ? 'r' : (String(a.t) > String(b.t) ? 'l' : 'tie');
+          else if(a) win = 'l'; else if(b) win = 'r';
+          if(win==='r'){ on = !!b.on; j = re[ek] ? re[ek].j : (le[ek] && le[ek].j); mergedEv[ek] = b; }
+          else if(win==='l'){ on = !!a.on; j = le[ek] ? le[ek].j : (re[ek] && re[ek].j); mergedEv[ek] = a; }
+          else { on = !!(le[ek] || re[ek]) && !(a && b && !a.on && !b.on); j = le[ek] ? le[ek].j : (re[ek] && re[ek].j); if(a) mergedEv[ek] = a; }
+          if(on && j!==undefined) out.push(JSON.parse(j));
+        });
+        Object.keys(mergedEv).forEach(function(ek){ if(String(mergedEv[ek].t) < cut) delete mergedEv[ek]; });   /* batasi ukuran */
+        if(Object.keys(mergedEv).length) lEl[p] = mergedEv; else delete lEl[p];
+        var outJ = JSON.stringify(out);
+        if(outJ!==lf[p] && !(lf[p]===undefined && !out.length)) syncSetPath(k, p, out);
+      });
+      return;
+    }
+    syncKeyPaths(rAt, k).forEach(function(p){ paths[p] = 1; });
+    Object.keys(paths).forEach(function(p){
+      var ls = lAt[p] || '', rs = rAt[p] || '';
+      if(forceRemote){
+        if(remote[k]!==undefined && lf[p]!==rf[p]) syncSetPath(k, p, rf[p]===undefined ? undefined : JSON.parse(rf[p]));
+        if(rs) lAt[p] = rs;
+        return;
+      }
+      if(rs > ls){
+        if(lf[p]!==rf[p]) syncSetPath(k, p, rf[p]===undefined ? undefined : JSON.parse(rf[p]));
+        lAt[p] = rs;
+      } else if(rs===ls){
+        syncTieMerge(k, p, lf[p], rf[p]);
+      }
+    });
+  });
+}
+/* tombstone daftar ber-id: gabungkan antar perangkat lalu buang item yang sudah dihapus */
+function syncMergeDeleted(remote){
+  var lDel = DB.syncDeleted = DB.syncDeleted || {}, rDel = remote.syncDeleted || {};
+  var cut = new Date(Date.now() - SYNC_TOMBSTONE_DAYS*86400000).toISOString();
+  Object.keys(rDel).forEach(function(k){
+    var l = lDel[k] = lDel[k] || {}, r = rDel[k] || {};
+    Object.keys(r).forEach(function(id){ if(String(r[id]||'') > String(l[id]||'')) l[id] = r[id]; });
+  });
+  Object.keys(lDel).forEach(function(k){
+    var tm = lDel[k] || {};
+    Object.keys(tm).forEach(function(id){ if(String(tm[id]) < cut) delete tm[id]; });   /* batasi ukuran */
+    if(!Array.isArray(DB[k])) return;
+    DB[k] = DB[k].filter(function(x){ var t = x && tm[x.id]; return !(t && String(t) >= String(syncItemStamp(x))); });
+  });
+}
+
 function mergeLiveData(remote){
   /* notifikasi: gabungkan; status "dibaca" lokal tidak hilang */
   var localById = {};
@@ -14837,7 +15122,7 @@ function mergeLiveData(remote){
     });
     DB.workStatus = wsOut;
   }
-  ['articles','projects','timesheets','agenda','accJournals','accPOs','accPetty','sops','notifBroadcasts','notifSchedules','assets','signatures','chatGroups','perfCycles','perfEntries','recruitTests','recruitApplicants'].forEach(function(k){
+  ['articles','projects','timesheets','agenda','accJournals','accPOs','accPetty','sops','notifBroadcasts','notifSchedules','assets','signatures','chatGroups','perfCycles','perfEntries','recruitTests','recruitApplicants','hrAccounts'].forEach(function(k){
     DB[k] = mergeById(DB[k], remote[k], function(x){ return x.updatedAt || x.createdAt || ''; });
   });
   /* pengajuan & KPI: gabungkan antar perangkat supaya pengajuan/keputusan tidak hilang tertimpa */
@@ -14862,18 +15147,11 @@ function mergeLiveData(remote){
       });
     });
   }
-  /* penugasan HOD per departemen: pertahankan yang sudah ada di server bila lokal belum punya */
-  if(remote.departmentHods){ DB.departmentHods = DB.departmentHods || {};
-    Object.keys(remote.departmentHods).forEach(function(dept){
-      if(!DB.departmentHods[dept] || !DB.departmentHods[dept].length) DB.departmentHods[dept] = (remote.departmentHods[dept]||[]).slice();
-    });
-  }
-  if(remote.departmentHodProps){ DB.departmentHodProps = DB.departmentHodProps || {};
-    Object.keys(remote.departmentHodProps).forEach(function(dept){
-      var rpm = remote.departmentHodProps[dept] || {}, lpm = DB.departmentHodProps[dept] = DB.departmentHodProps[dept] || {};
-      Object.keys(rpm).forEach(function(eid){ if(lpm[eid]===undefined) lpm[eid] = (rpm[eid]||[]).slice(); });
-    });
-  }
+  /* pengaturan, profil perusahaan & HR, departemen/properti, penugasan HOD (+properti HOD),
+     KPI, tunjangan/potongan lain, kategori akun, banner: merge per bagian, stempel terbaru menang.
+     (Dulu sebagian tidak di-merge sama sekali, sehingga perangkat dengan salinan lama menimpanya.) */
+  syncMergeCfg(remote);
+  if(Number(remote.nextEmployeeSeq) > Number(DB.nextEmployeeSeq||0)) DB.nextEmployeeSeq = Number(remote.nextEmployeeSeq);
   /* karyawan: gabungkan tambah/ubah antar perangkat; penghapusan (tombstone) ikut tersebar & tidak hidup kembali */
   DB.deletedEmployees = DB.deletedEmployees || {};
   if(remote.deletedEmployees){ Object.keys(remote.deletedEmployees).forEach(function(id){
@@ -14896,14 +15174,9 @@ function mergeLiveData(remote){
       DB[listKey] = m.filter(function(x){ var t = DB[delKey][x.id]; return !(t && String(t) >= String(x.updatedAt||'')); });
     }
   });
-  if(remote.accCats){ DB.accCats = DB.accCats || {}; Object.keys(remote.accCats).forEach(function(pr){
-    var cur = DB.accCats[pr] || [];
-    (remote.accCats[pr]||[]).forEach(function(c){ if(cur.indexOf(c)===-1) cur.push(c); });
-    DB.accCats[pr] = cur; }); }
   if(remote.accCoa){ DB.accCoa = DB.accCoa || []; remote.accCoa.forEach(function(a){ if(!DB.accCoa.some(function(x){ return x.code===a.code; })) DB.accCoa.push(a); }); }
   DB.activityLog = mergeById(DB.activityLog, remote.activityLog, function(){ return 0; })
     .sort(function(a,b){ return (b.createdAt||'').localeCompare(a.createdAt||''); }).slice(0,600);
-  if(SESSION.role!=='hr' && remote.banners) DB.banners = remote.banners;
   if(remote.privileges && (remote.privUpdatedAt||'') > (DB.privUpdatedAt||'')){ DB.privileges = remote.privileges; DB.privUpdatedAt = remote.privUpdatedAt; }
   if(remote.sopReads){ DB.sopReads = DB.sopReads || {};
     Object.keys(remote.sopReads).forEach(function(sid){ var r = remote.sopReads[sid]||{}, l = DB.sopReads[sid] = DB.sopReads[sid] || {};
@@ -14923,21 +15196,53 @@ function mergeLiveData(remote){
     Object.keys(remote.dailyTaskChecks).forEach(function(emp){ var rr = remote.dailyTaskChecks[emp]||{}, ll = DB.dailyTaskChecks[emp] = DB.dailyTaskChecks[emp] || {};
       Object.keys(rr).forEach(function(date){ var rd = rr[date], ld = ll[date]; if(!ld || String((rd&&rd.at)||'') > String((ld&&ld.at)||'')) ll[date] = rd; }); }); }
 
-  /* absensi: ambil catatan check-in/out baru milik orang lain supaya tidak tertimpa saat menyimpan */
+  /* absensi: tombstone hapus (oleh HR) digabung dulu, lalu catatan dengan stempel edit (u) terbaru menang;
+     catatan lama tanpa stempel memakai aturan lama (ambil yang punya check-in/out yang belum ada di sini) */
+  DB.attendance = DB.attendance || {};
+  DB.attDeleted = DB.attDeleted || {};
+  var rad = remote.attDeleted || {};
+  Object.keys(rad).forEach(function(ym){
+    var rY = rad[ym] || {}, lY = DB.attDeleted[ym] = DB.attDeleted[ym] || {};
+    Object.keys(rY).forEach(function(emp){
+      var rE2 = rY[emp] || {}, lE2 = lY[emp] = lY[emp] || {};
+      Object.keys(rE2).forEach(function(d){ if(String(rE2[d]||'') > String(lE2[d]||'')) lE2[d] = rE2[d]; });
+    });
+  });
   var ra = remote.attendance || {};
   Object.keys(ra).forEach(function(ym){
     Object.keys(ra[ym]||{}).forEach(function(emp){
       Object.keys(ra[ym][emp]||{}).forEach(function(day){
         var r = ra[ym][emp][day];
+        if(!r) return;
         DB.attendance[ym] = DB.attendance[ym] || {};
         DB.attendance[ym][emp] = DB.attendance[ym][emp] || {};
         var l = DB.attendance[ym][emp][day];
-        if(!l || (r.checkIn && !l.checkIn) || (r.checkOut && !l.checkOut)){
+        var ru = r.u || '', t = ((DB.attDeleted[ym]||{})[emp]||{})[day];
+        if(!l){
+          if(!(t && String(t) >= String(ru))) DB.attendance[ym][emp][day] = r;
+          return;
+        }
+        var lu = l.u || '';
+        if(ru > lu || (ru===lu && ((r.checkIn && !l.checkIn) || (r.checkOut && !l.checkOut)))){
           DB.attendance[ym][emp][day] = r;
         }
       });
     });
   });
+  Object.keys(DB.attDeleted).forEach(function(ym){
+    var Y = DB.attDeleted[ym] || {};
+    Object.keys(Y).forEach(function(emp){
+      var E = Y[emp] || {};
+      Object.keys(E).forEach(function(d){
+        var rec = DB.attendance[ym] && DB.attendance[ym][emp] && DB.attendance[ym][emp][d];
+        if(rec && String(E[d]) >= String(rec.u || '')) delete DB.attendance[ym][emp][d];
+      });
+    });
+  });
+  /* daftar ber-id: buang item yang sudah dihapus di perangkat mana pun (tombstone) */
+  syncMergeDeleted(remote);
+  /* kondisi sekarang = sudah tersinkron; perubahan lokal berikutnya terdeteksi saat saveDB */
+  syncResetBase();
 }
 
 function liveSafeToRerender(){
@@ -15033,7 +15338,7 @@ function startLiveSync(){
     try{
       if(STATE.view!=='dashboard' || !SESSION.empId || !STATE.nscModeKey) return;
       var m = nsCardMode(SESSION.empId, new Date());
-      if(todayISO()+'|'+m.today+'|'+m.phase === STATE.nscModeKey) return;
+      if(todayISO()+'|'+m.today+'|'+m.phase+'|'+(m.prevShift?1:0) === STATE.nscModeKey) return;
       var mr = document.getElementById('modalRoot');
       if(mr && mr.innerHTML) return;
       var ae = document.activeElement;
@@ -18510,7 +18815,7 @@ document.addEventListener('click', function(e){
       var checkIn = (parts[1] && /^\d{1,2}:\d{2}$/.test(parts[1])) ? parts[1] : null;
       var checkOut = (parts[2] && /^\d{1,2}:\d{2}$/.test(parts[2])) ? parts[2] : null;
       if(checkIn){
-        DB.attendance[ym][empIdI][day] = {checkIn:checkIn, checkOut:checkOut};
+        attWriteManual(ym, empIdI, day, checkIn, checkOut);
         count++;
       }
     });
@@ -19289,14 +19594,22 @@ document.addEventListener('click', function(e){
       CHECKIN_DRAFT.locationStatus = 'idle'; render(); return;
     }
     var empIdCk = SESSION.empId;
+    var nowCk = new Date();
+    /* shift malam: setelah 00:00 absen tetap masuk ke catatan tanggal mulai shift */
+    var aDayCk = attendanceDayFor(empIdCk, nowCk);
+    var rkShiftEntries = function(){
+      var seen = {}, out = [];
+      rekapTodayEntries(empIdCk).concat(aDayCk.prev ? todosOf(empIdCk).filter(function(t){ return rekapDateOf(t)===aDayCk.iso; }) : [])
+        .forEach(function(t){ if(t && !seen[t.id]){ seen[t.id] = 1; out.push(t); } });
+      return out;
+    };
     var rkLines = ckType==='out' ? ckrkEntries() : [];
-    if(ckType==='out' && !rkLines.length && !rekapTodayEntries(empIdCk).length){ toast('Tulis Rekap Kerja hari ini dulu sebelum absen pulang.'); return; }
+    if(ckType==='out' && !rkLines.length && !rkShiftEntries().length){ toast('Tulis Rekap Kerja hari ini dulu sebelum absen pulang.'); return; }
     if(fakeGpsDetectOn() && CHECKIN_DRAFT.mock && CHECKIN_DRAFT.mock.strong){ toast('Absen diblokir: terdeteksi Fake GPS. Matikan aplikasi pemalsu lokasi lalu coba lagi.'); return; }
     if(attVerifyRequiredFor(getEmployee(SESSION.empId)) && !(CHECKIN_DRAFT.verified && CHECKIN_DRAFT.verified.type===ckType)){ ckvStart(ckType); return; }
     var draftVerify = CHECKIN_DRAFT.verified ? CHECKIN_DRAFT.verified.method : null;
-    var nowCk = new Date();
-    var ymCk = nowCk.getFullYear()+'-'+pad2(nowCk.getMonth()+1);
-    var dayCk = nowCk.getDate();
+    var ymCk = aDayCk.ym;
+    var dayCk = aDayCk.day;
     var timeCk = pad2(nowCk.getHours())+':'+pad2(nowCk.getMinutes());
     var photoPath = 'photo_'+empIdCk+'_'+ymCk+'_'+dayCk+'_'+ckType+'_'+Date.now()+'.jpg';
     var draftPhoto = CHECKIN_DRAFT.photoDataUrl;
@@ -19322,13 +19635,14 @@ document.addEventListener('click', function(e){
         rec.checkOutPhotoKey = result.key; rec.checkOutPhotoUrl = result.url;
         var rkToday = todayISO();
         rkLines.forEach(function(e){ addRekapEntry(empIdCk, {title:e.title, note:e.note, priority:e.priority, status:e.status, date:rkToday, source:'absen-pulang'}); });
-        var rkAll = rekapTodayEntries(empIdCk);
+        var rkAll = rkShiftEntries();
         rec.rekapCount = rkAll.length;
         rec.checkOutNote = rkAll.length ? 'Rekap Kerja ('+rkAll.length+'): '+rkAll.slice(0,12).map(function(t){ return t.title; }).reverse().join('; ') : null;
         rec.checkOutGeo = draftGeoMatch;
         rec.checkOutMock = draftMock;
       }
       rec.source = 'self';
+      rec.u = nowCk.toISOString();   /* stempel edit: catatan terbaru menang saat sinkron antar-perangkat */
       DB.attendance[ymCk][empIdCk][dayCk] = rec;
       if(draftMock){ var meCkEmp = getEmployee(empIdCk); addNotification({type:'hr'}, (meCkEmp?meCkEmp.name:'Karyawan')+' absen '+(ckType==='in'?'masuk':'pulang')+' dengan indikasi Fake GPS: '+draftMock.reasons.join('; ')+'.', 'attendance'); logActivity('Indikasi Fake GPS pada absen '+(meCkEmp?meCkEmp.name:empIdCk)+'.'); }
       return attSaveVerified(ymCk, empIdCk, dayCk, ckType).then(function(okSaved){
