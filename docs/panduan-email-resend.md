@@ -29,3 +29,5 @@ Login sebagai karyawan → **Profil → Akun Google & Email** → **Kirim kode v
 - Fungsi hanya mengirim ke email yang terdaftar di data ABC Selaras (karyawan aktif / akun HR), jadi tidak bisa dipakai mengirim spam.
 - Karyawan hanya menerima notifikasi email bila emailnya **terverifikasi** dan saklar **Notifikasi lewat email** menyala.
 - Akun HR (email di Pengaturan → Akun HR) menerima salinan notifikasi HR.
+- Supaya kuota gratis Resend (100 email/hari, 3.000/bulan) cukup, notifikasi yang sering dan rutin **tidak dikirim lewat email**, cukup lewat push dan lonceng di aplikasi: laporan absen (telat, masuk, pulang, di luar jangkauan) ke HR/HOD, "Jadwal Anda diperbarui" ke staf, dan pengingat (jam kerja, tenggat tugas). Daftarnya ada di `EMAIL_SKIP_LINKS` dan `EMAIL_SKIP_CATEGORIES` di `web/index.html`.
+- Alamat HR yang sama (akun HR utama dan akun HR tambahan) hanya dikirimi satu email.

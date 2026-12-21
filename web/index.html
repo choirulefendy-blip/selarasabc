@@ -3064,7 +3064,20 @@ function addNotification(audience, message, link, category){
   });
   if(DB.notifications.length > 200) DB.notifications = DB.notifications.slice(0,200);
   triggerPush(audience, message, link);
-  triggerEmail(audience, message, link);
+  if(emailWorthy(link, category)) triggerEmail(audience, message, link);
+}
+
+/* Kuota email gratis (Resend) hanya 100/hari & 3.000/bulan. Notifikasi yang sering dan rutin cukup lewat
+   push + lonceng di aplikasi, tanpa email: laporan absen ke HR/HOD, "jadwal diperbarui" ke staf, dan pengingat
+   (jam kerja / tenggat tugas, yang bisa terkirim dobel bila staf login di 2 perangkat).
+   Email tetap dipakai untuk kode verifikasi, cuti, lembur, slip gaji, dan notifikasi lain. */
+var EMAIL_SKIP_LINKS = {'attendance':1, 'hod-attendance':1, 'my-schedule':1};
+var EMAIL_SKIP_CATEGORIES = {'reminder':1, 'late':1, 'attIn':1, 'attOut':1, 'outOfRange':1};
+function emailWorthy(link, category){
+  var v = String(link||'').split(/[?&#\/]/)[0];
+  if(EMAIL_SKIP_LINKS[v]) return false;
+  if(category && EMAIL_SKIP_CATEGORIES[category]) return false;
+  return true;
 }
 
 function myNotifications(){
@@ -3100,9 +3113,11 @@ function empHasHrAccess(e){ return !!(e && e.active && e.hrAccess); }
 function hrModeSession(emp){ return {role:'hr', empId:null, hrAccountId:null, asEmpId:emp.id}; }
 function empModeSession(emp){ return {role: isHOD(emp.id) ? 'hod' : 'staff', empId:emp.id}; }
 function allHrEmails(){
-  var emails = [];
-  if(DB.hr.email) emails.push(DB.hr.email);
-  (DB.hrAccounts||[]).forEach(function(a){ if(a.email) emails.push(a.email); });
+  /* tanpa alamat dobel (mis. akun HR utama & akun HR tambahan memakai email yang sama) agar tidak terkirim 2x */
+  var emails = [], seen = {};
+  var add = function(x){ var k = String(x||'').trim().toLowerCase(); if(k && !seen[k]){ seen[k] = 1; emails.push(String(x).trim()); } };
+  add(DB.hr.email);
+  (DB.hrAccounts||[]).forEach(function(a){ add(a.email); });
   return emails;
 }
 function currentActorLabel(){
