@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="w_surface">#1C1D27</color>
+    <color name="w_text">#F5F6FC</color>
+    <color name="w_muted">#A2A9C8</color>
+    <color name="w_line">#2D3044</color>
+    <color name="w_tile">#2B2E40</color>
+    <color name="w_accent">#8B98FF</color>
+    <color name="w_danger">#FCA5A5</color>
+    <color name="w_danger_bg">#4A1D24</color>
+</resources>

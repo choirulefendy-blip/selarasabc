@@ -2462,7 +2462,7 @@ function deviceCheckRevoked(){
   var key = sessionAccountKey(); if(!key) return false;
   var d = DB.loginDevices && DB.loginDevices[key] && DB.loginDevices[key][currentDeviceId()];
   if(d && !deviceIsActive(d)){
-    try{ fcmUnregister(); }catch(e){} try{ chatReset(); }catch(e){}
+    try{ fcmUnregister(); }catch(e){} try{ widgetClear(); }catch(e){} try{ chatReset(); }catch(e){}
     SESSION = {role:null, empId:null}; clearSessionFromStorage();
     STATE.view = 'dashboard'; STATE.loginError = 'Akun ini telah dikeluarkan dari perangkat ini. Silakan login kembali.';
     render(); try{ toast('Anda dikeluarkan dari perangkat ini.'); }catch(e){}
@@ -3748,6 +3748,31 @@ function osmEmbedHtml(loc, height){
   return '<iframe src="'+src+'" style="width:100%;height:'+(height||160)+'px;border:1px solid var(--border);border-radius:16px;margin-top:10px;" loading="lazy"></iframe>';
 }
 
+/* Preset shift tambahan (23 Des 2026). Sekali saja per database (penanda di settings, ikut tersinkron),
+   jadi preset yang nanti dihapus HR tidak muncul lagi. Bila namanya sudah pernah dibuat, jamnya disesuaikan. */
+var SHIFT_SEED_VER = '2026-12-23';
+var SHIFT_SEED = [
+  {id:'sp-m6',   name:'Shift M6',   start:'06:00', end:'14:00'},
+  {id:'sp-m8',   name:'Shift M8',   start:'08:00', end:'16:00'},
+  {id:'sp-md10', name:'Shift MD10', start:'10:00', end:'18:00'},
+  {id:'sp-e13',  name:'Shift E13',  start:'13:00', end:'21:00'},
+  {id:'sp-n10',  name:'Shift N10',  start:'22:00', end:'06:00'}
+];
+function shiftPresetSeed(){
+  DB.settings = DB.settings || {};
+  if(DB.settings.shiftSeed===SHIFT_SEED_VER) return;
+  var norm = function(n){ return String(n||'').toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^shift/,''); };
+  var del = DB.deletedShiftPresets || {};
+  SHIFT_SEED.forEach(function(p){
+    var ex = DB.shiftPresets.filter(function(x){ return x.id===p.id || norm(x.name)===norm(p.name); });
+    if(ex.length){
+      ex.forEach(function(x){ if(x.start!==p.start || x.end!==p.end){ x.start = p.start; x.end = p.end; x.updatedAt = new Date().toISOString(); } });
+    } else if(!del[p.id]){
+      DB.shiftPresets.push({id:p.id, name:p.name, start:p.start, end:p.end, updatedAt:SHIFT_SEED_VER+'T00:00:00.000Z'});
+    }
+  });
+  DB.settings.shiftSeed = SHIFT_SEED_VER;
+}
 function runDBMigrations(){
   if(!DB.otherDeductions) DB.otherDeductions = {};
   if(!DB.otherAllowances) DB.otherAllowances = {};
@@ -3793,6 +3818,7 @@ function runDBMigrations(){
       {id:'sp4', name:'Shift Back Office', start:'09:00', end:'17:00'}
     ];
   }
+  shiftPresetSeed();
   if(!DB.departments) DB.departments = DEFAULT_DEPARTMENTS.slice();
   if(!DB.properties) DB.properties = DEFAULT_PROPERTIES.slice();
   ['Sales','Accounting','Purchasing'].forEach(function(d){
@@ -4581,6 +4607,7 @@ function afterRender(){
   try{ cacheLoadingImage(); }catch(e){}
   try{ enhanceMobileTables(document); }catch(e){}
   try{ syncSystemBars(); }catch(e){}
+  try{ widgetInit(); widgetSync(); if(WIDGET_LINK) setTimeout(widgetOpenPending, 0); }catch(e){}
   try{
     document.body.classList.toggle('sidebar-lock', !!(STATE.sidebarOpen && !isDesktopWidth()));
     var sbEl = document.querySelector('.sidebar');
@@ -11766,6 +11793,136 @@ function switchHtml(key, on, enabledParent){
   return '<button type="button" class="m3-switch'+(on?' on':'')+'" role="switch" aria-checked="'+(on?'true':'false')+'" data-action="toggle-notif-pref" data-key="'+key+'"'+(enabledParent===false?' disabled':'')+'><span class="m3-switch-knob"></span></button>';
 }
 
+/* ======================= WIDGET LAYAR UTAMA ANDROID (2x2) =======================
+   Aplikasi mengirim ringkasan kecil (tanpa password, gaji, atau nama pemohon) ke plugin native
+   SelarasWidget; widget membacanya walau aplikasi tertutup. Jadwal dikirim 16 hari (kemarin s.d.
+   14 hari ke depan) supaya pergantian hari tetap benar, dan timer dihitung sendiri oleh Android. */
+var WIDGET_LAST = '', WIDGET_LAST_AT = 0, WIDGET_TMR = null, WIDGET_LINK = '';
+var WIDGET_KINDS = [
+  {k:'ringkas',  label:'Ringkasan Hari Ini', sub:'Shift, timer, tugas, dan approval dalam satu widget (rekomendasi)'},
+  {k:'jadwal',   label:'Jadwal',             sub:'Shift hari ini dan besok'},
+  {k:'timer',    label:'Timer Kerja',        sub:'Durasi kerja berjalan sejak absen masuk'},
+  {k:'board',    label:'Selaras Board',      sub:'Jumlah tugas aktif, yang terlambat, dan tugas teratas'},
+  {k:'approval', label:'Approval',           sub:'Pengajuan yang menunggu persetujuan'}
+];
+function widgetPlugin(){
+  try{ return (isNativeApp() && window.Capacitor.Plugins && window.Capacitor.Plugins.SelarasWidget) || null; }catch(e){ return null; }
+}
+function widgetTs(iso, hm, addDay){
+  var m = hmToMin(hm); if(m===null || isNaN(m)) return 0;
+  return new Date(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10)+(addDay?1:0), Math.floor(m/60), m%60, 0).getTime();
+}
+function widgetApprovals(){
+  var rows = [], cnt = function(arr, f){ return (arr||[]).filter(f).length; };
+  var add = function(l, n, v){ rows.push({l:l, n:n, v:v}); };
+  var me = SESSION.empId;
+  if(SESSION.role==='hr'){
+    var hr = function(r){ return r.status==='pending_hr'; }, pd = function(r){ return r.status==='pending'; };
+    add('Cuti', cnt(DB.leaveRequests, hr), 'leave-approval');
+    add('Lembur', cnt(DB.overtimeRequests, hr), 'overtime-approval');
+    add('Tukar shift', cnt(DB.swapRequests, hr), 'swap-approval');
+    add('Jadwal', cnt(DB.scheduleApprovals, pd), 'schedule-approval');
+    add('Form', cnt(DB.formRequests, pd), 'form-approval');
+    add('KPI', cnt(DB.kpiRecords, hr), 'kpi-approval');
+    add('Perangkat', pendingDeviceRequests().length, 'device-approval');
+  } else {
+    var peer = cnt(DB.swapRequests, function(r){ return r.status==='pending_peer' && r.peerEmpId===me; });
+    if(SESSION.role==='hod'){
+      var ids = getTeamForHod(me).map(function(e){ return e.id; });
+      var tm = function(r){ return r.status==='pending_hod' && r.empId!==me && ids.indexOf(r.empId)!==-1; };
+      add('Cuti', cnt(DB.leaveRequests, tm), 'leave-request');
+      add('Lembur', cnt(DB.overtimeRequests, tm), 'overtime-request');
+      add('Tukar shift', cnt(DB.swapRequests, tm) + peer, 'swap-request');
+    } else {
+      var mine = function(r){ return r.empId===me && /^pending/.test(String(r.status||'')); };
+      add('Cuti saya', cnt(DB.leaveRequests, mine), 'leave-request');
+      add('Lembur saya', cnt(DB.overtimeRequests, mine), 'overtime-request');
+      add('Tukar shift', cnt(DB.swapRequests, mine) + peer, 'swap-request');
+      add('Form saya', cnt(DB.formRequests, mine), 'form-request');
+    }
+  }
+  var total = rows.reduce(function(a, r){ return a + r.n; }, 0);
+  rows = rows.filter(function(r){ return r.n>0; }).sort(function(a, b){ return b.n - a.n; });
+  return {mode: SESSION.role==='staff' ? 'mine' : 'approve', total:total, rows:rows.slice(0,3)};
+}
+function widgetPayload(now){
+  now = now || new Date();
+  var hr = SESSION.role==='hr', me = SESSION.empId, days = [], i;
+  var emps = hr ? activeEmployees() : [];
+  for(i=-1;i<=14;i++){
+    var inf = nsDayInfo(me || '', new Date(now.getFullYear(), now.getMonth(), now.getDate()+i, 12));
+    if(hr){
+      var w = 0; emps.forEach(function(e){ if(schedKind(((DB.schedules[inf.ym]||{})[e.id]||{})[inf.day])==='kerja') w++; });
+      days.push({d:inf.iso, k:'tim', w:w, o:emps.length-w});
+    } else if(inf.kind==='kerja'){
+      var pz = getShiftPresets().filter(function(p){ return p.start===inf.sched.start && p.end===inf.sched.end; })[0];
+      days.push({d:inf.iso, k:'kerja', s:inf.sched.start, e:inf.sched.end, n:pz ? pz.name : ''});
+    } else days.push({d:inf.iso, k:inf.kind, l:inf.txt});
+  }
+  var out = {v:1, role:SESSION.role, days:days, timer:null, team:null, board:null};
+  if(hr){
+    var tIn = 0, tSch = 0;
+    emps.forEach(function(e){ var a = attendanceDayFor(e.id, now), m = getMatchDay(e.id, a.ym, a.day); if(m.sched && m.sched.type==='kerja') tSch++; if(m.att && m.att.checkIn) tIn++; });
+    out.team = {d:todayISO(), hadir:tIn, jadwal:tSch};
+  } else {
+    var ad = attendanceDayFor(me, now), md = getMatchDay(me, ad.ym, ad.day), at = md.att;
+    if(at && at.checkIn){
+      var night = schedCrossesMidnight(md.sched) && timeToMinutes(at.checkIn) < timeToMinutes(md.sched.start) - 360;
+      var inMs = widgetTs(ad.iso, at.checkIn, night), outMs = at.checkOut ? widgetTs(ad.iso, at.checkOut, night) : 0;
+      if(outMs && outMs < inMs) outMs += 86400000;
+      out.timer = {d:ad.iso, i:inMs, o:outMs, tg:targetMinFor(me, ad.iso)};
+    }
+  }
+  if(hr || !staffBlockedView('todo')){
+    var act = todosOf(todoSelfKey()).filter(function(t){ return t.status!=='done'; }).sort(todoSortActive);
+    out.board = {open:act.length, top:act.slice(0,3).map(function(t){ return {t:String(t.title||'').slice(0,60), d:t.due||''}; }),
+      due:act.map(function(t){ return t.due||''; }).filter(Boolean).slice(0,200)};
+  }
+  out.appr = widgetApprovals();
+  out.links = {jadwal: hr ? 'attendance' : (SESSION.role==='hod' ? 'schedule' : 'my-schedule'), timer: hr ? 'attendance' : 'checkin', board:'todo',
+    approval: out.appr.rows.length ? out.appr.rows[0].v : (hr ? 'leave-approval' : 'leave-request'), ringkas:'dashboard'};
+  return out;
+}
+function widgetSync(){
+  var P = widgetPlugin(); if(!P || !P.set) return;
+  clearTimeout(WIDGET_TMR);
+  WIDGET_TMR = setTimeout(function(){
+    if(!SESSION.role || !STATE.loaded || STATE.loadError) return;
+    try{
+      var j = JSON.stringify(widgetPayload()), nowMs = Date.now();
+      if(j===WIDGET_LAST && nowMs - WIDGET_LAST_AT < 600000) return;
+      WIDGET_LAST = j; WIDGET_LAST_AT = nowMs;
+      P.set({data:j, at:nowMs}).catch(function(){ WIDGET_LAST = ''; });
+    }catch(e){ console.error('widgetSync', e); }
+  }, 800);
+}
+/* logout / dikeluarkan dari perangkat: kosongkan widget supaya data akun lama tidak tertinggal */
+function widgetClear(){
+  clearTimeout(WIDGET_TMR); WIDGET_LAST = '';
+  var P = widgetPlugin(); if(P && P.clear) try{ P.clear().catch(function(){}); }catch(e){}
+}
+/* widget diketuk -> buka halaman terkait (menunggu data & sesi siap bila aplikasi baru dibuka) */
+function widgetOpenPending(){
+  if(!WIDGET_LINK || !SESSION.role || !STATE.loaded || STATE.loadError) return;
+  var l = WIDGET_LINK; WIDGET_LINK = '';
+  if(STATE.view!==l) fcmHandleLink(l);
+}
+function widgetInit(){
+  var P = widgetPlugin(); if(!P || STATE.widgetInited) return;
+  STATE.widgetInited = true;
+  var got = function(r){ if(r && r.link){ WIDGET_LINK = String(r.link); widgetOpenPending(); try{ liveTick(true); }catch(e){} } };
+  try{ P.addListener('widgetLink', got); }catch(e){}
+  try{ P.getLink().then(got).catch(function(){}); }catch(e){}
+}
+function widgetCardHtml(){
+  if(!widgetPlugin()) return '';
+  return '<div class="card"><div class="card-title">Widget Layar Utama</div>'+
+    '<div class="card-sub">Ukuran 2x2. Tekan Pasang, atau tahan layar utama HP lalu pilih Widget &rarr; ABC Selaras.</div>'+
+    WIDGET_KINDS.map(function(w){ return '<div class="pref-row"><div><div class="pref-label">'+w.label+'</div><div class="pref-sub">'+w.sub+'</div></div>'+
+      '<button class="btn btn-secondary btn-sm" data-action="widget-pin" data-kind="'+w.k+'">Pasang</button></div>'; }).join('')+
+  '</div>';
+}
+
 function renderNotifSettingsPage(){
   var aud = notifAudienceForSelf();
   var prefs = getNotifPrefs(aud);
@@ -11791,7 +11948,7 @@ function renderNotifSettingsPage(){
     deviceStatus = 'Belum diaktifkan di perangkat ini.';
     deviceBtn = '<button class="btn btn-primary" data-action="enable-push">Aktifkan Notifikasi Perangkat</button>';
   }
-  return (SESSION.role==='hr' ? renderNotifBroadcastCard() : '')+
+  return (SESSION.role==='hr' ? renderNotifBroadcastCard() : '')+widgetCardHtml()+
   '<div class="card">'+
     '<div class="card-title">Notifikasi di Aplikasi</div>'+
     '<div class="card-sub">'+(SESSION.role==='hr' ? 'Pengaturan ini berlaku untuk semua akun HR.' : 'Pengaturan ini hanya untuk akunmu.')+' Notifikasi yang dimatikan tidak akan dikirim sama sekali.</div>'+
@@ -15300,6 +15457,7 @@ function refreshLiveData(){
     myNotifications().forEach(function(n){ before[n.id] = true; });
     mergeLiveData(remote);
     if(deviceCheckRevoked()) return true;
+    widgetSync();
     if(SESSION.role==='hr' && runDueSchedules(Date.now())) saveDB(true);
     var fresh = myNotifications().filter(function(n){ return !before[n.id] && !n.read; });
     fresh.slice(0,3).forEach(function(n){ var nk = notifKind(n); systemNotify(nk.k==='hr' ? '📢 Pesan HR' : (nk.k==='sys' ? '⚠️ ABC Selaras' : 'ABC Selaras'), n.message); });
@@ -17824,8 +17982,11 @@ document.addEventListener('click', function(e){
     openImageViewer(el.getAttribute('src'));
   } else if(action==='chat-send'){
     chatSend();
+  } else if(action==='widget-pin'){
+    var wpP = widgetPlugin();
+    if(wpP) wpP.pin({kind:el.getAttribute('data-kind')}).then(function(r){ if(!r || !r.ok) toast('Launcher HP ini tidak mendukung pasang langsung. Tahan layar utama, pilih Widget, lalu ABC Selaras.'); }).catch(function(){ toast('Gagal memasang widget.'); });
   } else if(action==='logout'){
-    fcmUnregister();
+    fcmUnregister(); widgetClear();
     chatReset();
     SESSION = {role:null, empId:null};
     try{ localStorage.removeItem('abcSelarasView'); }catch(e){}

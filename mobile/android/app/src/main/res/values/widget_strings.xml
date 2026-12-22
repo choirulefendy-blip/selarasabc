@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w_ringkas">Ringkasan Hari Ini</string>
+    <string name="w_ringkas_d">Shift, timer kerja, tugas, dan approval</string>
+    <string name="w_jadwal">Jadwal</string>
+    <string name="w_jadwal_d">Shift hari ini dan besok</string>
+    <string name="w_timer">Timer Kerja</string>
+    <string name="w_timer_d">Durasi kerja sejak absen masuk</string>
+    <string name="w_board">Selaras Board</string>
+    <string name="w_board_d">Tugas aktif dan yang terlambat</string>
+    <string name="w_approval">Approval</string>
+    <string name="w_approval_d">Pengajuan yang menunggu persetujuan</string>
+</resources>

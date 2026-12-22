@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="13dp" android:background="@drawable/w_bg_brand" android:clipToOutline="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="15dp" android:layout_height="15dp" android:src="@drawable/w_ic_time" android:contentDescription="@null"/>
+        <TextView android:id="@+id/w_title" android:layout_width="0dp" android:layout_height="wrap_content" android:text="Timer kerja" android:textSize="12sp" android:textColor="@color/w_on_brand_muted" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:layout_weight="1" android:layout_marginStart="6dp" />
+        
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+    <Chronometer android:id="@+id/w_chrono" android:textColor="@color/w_on_brand" android:maxLines="1" android:includeFontPadding="false" android:fontFamily="sans-serif-medium" android:textStyle="bold" android:fontFeatureSettings="tnum" android:layout_width="match_parent" android:layout_height="38dp" android:textSize="30sp" android:visibility="gone" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="32sp" android:autoSizeStepGranularity="1sp" android:gravity="center_vertical" />
+    <TextView android:id="@+id/w_big" android:layout_width="match_parent" android:layout_height="38dp" android:text="8j 03m" android:textSize="30sp" android:textColor="@color/w_on_brand" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:fontFamily="sans-serif-medium" android:textStyle="bold" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="32sp" android:autoSizeStepGranularity="1sp" android:gravity="center_vertical" />
+    <TextView android:id="@+id/w_sub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Masuk 07:02" android:textSize="12sp" android:textColor="@color/w_on_brand_muted" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+    <ProgressBar android:id="@+id/w_prog" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginBottom="7dp" android:max="480" android:progress="480" android:progressDrawable="@drawable/w_progress"/>
+    <TextView android:id="@+id/w_foot" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Target 8 jam tercapai" android:textSize="11sp" android:textColor="@color/w_on_brand" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" />
+</LinearLayout>
