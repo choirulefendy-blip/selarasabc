@@ -60,6 +60,7 @@ public abstract class SelarasWidget extends AppWidgetProvider {
     /** Grid layar utama yang kecil: sembunyikan baris pelengkap supaya isi utama tidak terpotong. */
     private static void compact(RemoteViews v, String kind, int w, int h) {
         if (w < 135 && ("board".equals(kind) || "approval".equals(kind))) v.setViewVisibility(R.id.w_when, View.GONE);
+        if (w < 135 && "ringkas".equals(kind)) v.setViewVisibility(R.id.w_ic, View.GONE);
         if (h >= 135) return;
         int[] hide;
         switch (kind) {

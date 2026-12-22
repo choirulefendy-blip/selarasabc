@@ -164,7 +164,7 @@ class WidgetState {
             } else {
                 JSONObject ref = "Berlangsung".equals(schedTitle) ? cur : t;   /* termasuk shift malam kemarin */
                 if (work(ref)) { timerSub = "Shift mulai " + ref.optString("s"); timerFoot = "Ketuk untuk absen"; }
-                else if (ref != null) { timerBig = timerShort = ref.optString("l", "-"); timerSub = "Tidak ada shift hari ini"; }
+                else if (ref != null) { timerBig = ref.optString("l", "-"); timerShort = "Tidak ada shift"; timerSub = "Tidak ada shift hari ini"; }
                 else timerFoot = "Ketuk untuk absen";
             }
         }
