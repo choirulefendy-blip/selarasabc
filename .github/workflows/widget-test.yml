@@ -38,6 +38,26 @@ jobs:
       - name: Tes logika & render widget
         working-directory: mobile/android
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
+      - name: Lembar kontak (ditulis ke log)
+        if: always() && github.ref != 'refs/heads/main'
+        run: |
+          pip install -q pillow
+          python3 - <<'EOF'
+          import glob,base64,io,xml.etree.ElementTree as E
+          from PIL import Image
+          D='mobile/android/app/build/widget-shots/'
+          K=['ringkas','jadwal','timer','board','approval']; N=['run','small','idle','kosong','hr','run-dark','idle-dark']
+          im=Image.new('RGB',(5*330,len(N)*330),'#9AA7B8')
+          for r,n in enumerate(N):
+              for c,k in enumerate(K):
+                  try: i=Image.open(D+f'{n}-{k}.png').convert('RGBA')
+                  except Exception: continue
+                  i=i.resize((310 if i.width>400 else 213,)*2); im.paste(i,(c*330+10,r*330+10),i)
+          b=io.BytesIO(); im.save(b,'WEBP',quality=80); s=base64.b64encode(b.getvalue()).decode()
+          for i in range(0,len(s),4000): print('SHEET:'+s[i:i+4000])
+          for f in glob.glob('mobile/android/app/build/test-results/testDebugUnitTest/*.xml'):
+              for x in E.parse(f).iter('failure'): print('GAGAL:'+(x.text or '')[:3000])
+          EOF
       - name: Simpan gambar widget
         if: always()
         uses: actions/upload-artifact@v4

@@ -81,14 +81,16 @@ public class WidgetTest {
         assertFalse(st("{rusak", 1000).ready);
     }
 
+    static final java.util.List<String> BAD = new java.util.ArrayList<>();
+
     private static void clipped(View v, View root, String tag) {
         if (v.getVisibility() != View.VISIBLE) return;
         if (v instanceof TextView && ((TextView) v).getText().length() > 0) {
             int[] xy = new int[2]; int x = 0, y = 0;
             for (View p = v; p != root; p = (View) p.getParent()) { x += p.getLeft(); y += p.getTop(); }
             TextView tv = (TextView) v;
-            assertTrue(tag + " teks terpotong bawah: " + tv.getText(), y >= 0 && y + v.getHeight() <= root.getHeight());
-            assertTrue(tag + " tinggi teks terpotong: " + tv.getText() + " " + tv.getLayout().getHeight() + ">" + v.getHeight(), tv.getLayout().getHeight() <= v.getHeight() + 2);
+            if (y < 0 || y + v.getHeight() > root.getHeight()) BAD.add(tag + " di luar batas: " + tv.getText() + " y=" + y + " h=" + v.getHeight() + "/" + root.getHeight());
+            else if (tv.getLayout().getHeight() > v.getHeight() + 2) BAD.add(tag + " teks terpotong: " + tv.getText() + " " + tv.getLayout().getHeight() + ">" + v.getHeight());
         }
         if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) clipped(((ViewGroup) v).getChildAt(i), root, tag);
     }
@@ -115,6 +117,7 @@ public class WidgetTest {
     }
 
     private void all(String suffix) throws Exception {
+        BAD.clear();
         long now = t("2026-12-23", "12:14");
         String hod = HOD.replace("'i':0", "'i':" + t("2026-12-23", "06:58"));
         shoot("run" + suffix, st(hod, now), now, 160);
@@ -122,6 +125,7 @@ public class WidgetTest {
         shoot("idle" + suffix, st(staff("null"), now), now, 160);
         shoot("kosong" + suffix, st("", now), now, 160);
         shoot("hr" + suffix, st("{'role':'hr','days':[{'d':'2026-12-23','k':'tim','w':24,'o':8},{'d':'2026-12-24','k':'tim','w':21,'o':11}],'team':{'d':'2026-12-23','hadir':18,'jadwal':24},'board':{'open':0},'appr':{'mode':'approve','total':0,'rows':[]}}", now), now, 160);
+        assertEquals("", String.join("\n", BAD));
     }
 
     @Test public void renderTerang() throws Exception { all(""); }
