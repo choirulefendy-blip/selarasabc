@@ -101,7 +101,7 @@ public class WidgetTest {
         int px = Math.round(dp * d);
         for (String k : KINDS) {
             FrameLayout f = new FrameLayout(c);
-            f.addView(SelarasWidget.render(c, k, s, now).apply(c, f), new FrameLayout.LayoutParams(-1, -1));
+            f.addView(SelarasWidget.render(c, k, s, now, dp, dp).apply(c, f), new FrameLayout.LayoutParams(-1, -1));
             for (int i = 0; i < 3; i++) {
                 f.measure(View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY));
                 f.layout(0, 0, px, px);

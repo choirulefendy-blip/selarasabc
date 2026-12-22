@@ -162,8 +162,10 @@ class WidgetState {
                 progress = (int) Math.min(target, (out - in) / 60000L); showProgress = true;
                 timerSub = hm(in) + "\u2013" + hm(out); timerFoot = "Selesai hari ini";
             } else {
-                timerSub = work(t) ? "Shift mulai " + t.optString("s") : (t == null ? "" : t.optString("l"));
-                timerFoot = "Ketuk untuk absen";
+                JSONObject ref = "Berlangsung".equals(schedTitle) ? cur : t;   /* termasuk shift malam kemarin */
+                if (work(ref)) { timerSub = "Shift mulai " + ref.optString("s"); timerFoot = "Ketuk untuk absen"; }
+                else if (ref != null) { timerBig = timerShort = ref.optString("l", "-"); timerSub = "Tidak ada shift hari ini"; }
+                else timerFoot = "Ketuk untuk absen";
             }
         }
 
