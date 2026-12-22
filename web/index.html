@@ -1956,7 +1956,7 @@ function aiContext(){
     for(var i=0;i<7;i++){ var dd = new Date(now.getTime()+i*86400000), dym = dd.getFullYear()+'-'+pad2(dd.getMonth()+1), sc = ((DB.schedules[dym]||{})[me.id]||{})[dd.getDate()];
       week.push(DAY_NAME_ID_FULL(dd.getDay())+' '+dd.getDate()+'/'+(dd.getMonth()+1)+': '+aiSchedText(sc)); }
     L.push('Jadwal 7 hari ke depan: '+week.join('; ')+'.');
-    var att = ((DB.attendance[ym]||{})[me.id]||{})[t.day];
+    var _ad = attendanceDayFor(me.id), att = ((DB.attendance[_ad.ym]||{})[me.id]||{})[_ad.day];
     L.push('Absen hari ini: '+(att && att.checkIn ? 'masuk '+att.checkIn+(att.checkOut ? ', pulang '+att.checkOut : ', belum absen pulang') : 'belum absen masuk')+'.');
     L.push('Rekap absensi '+monthLabel(ym)+' sampai hari ini: '+aiTotalsText(getMonthSummary(me.id, ym).totals)+'.');
     var lb = leaveBalance(me.id, t.iso);
@@ -4279,8 +4279,11 @@ function attendanceDayFor(empId, now){
   var nowAbs = 1440 + now.getHours()*60 + now.getMinutes();   /* menit sejak 00:00 kemarin */
   if(yRec && yRec.checkIn && !yRec.checkOut){
     /* sesi kemarin masih terbuka: absen pulang tetap untuk shift kemarin sampai batas waktunya */
-    var endAbs = (ys && ys.type==='kerja' && ys.end) ? timeToMinutes(ys.end) + (night ? 1440 : 0)
-      : timeToMinutes(yRec.checkIn) + 480;                     /* tanpa jadwal: anggap shift 8 jam */
+    /* batas = yang lebih lama antara jadwal selesai dan jam masuk + 8 jam, supaya tetap benar
+       walau jadwal kemarin belum diatur / tidak sesuai (mis. tertulis shift pagi tapi masuk 23:00) */
+    var inAbs = timeToMinutes(yRec.checkIn);
+    var schedEnd = (ys && ys.type==='kerja' && ys.end) ? timeToMinutes(ys.end) + (night ? 1440 : 0) : 0;
+    var endAbs = Math.max(schedEnd, inAbs + 480);
     if(nowAbs <= endAbs + OVERNIGHT_OUT_GRACE_MIN){ yd.prev = true; return yd; }
   }
   if(night && !(yRec && yRec.checkIn)){
@@ -5408,12 +5411,13 @@ function teamKpiScores(team, period){
 
 function renderBentoHero(emp, role){
   if(!emp || !emp.id) return '';
-  var t = todayParts();
+  /* hari absen aktif: shift malam yang lewat 00:00 tetap memakai tanggal mulai shift */
+  var t = attendanceDayFor(emp.id), tc = todayParts();
   var m = getMatchDay(emp.id, t.ym, t.day) || {};
   m.att = m.att || {};
   var hasIn = m.att && m.att.checkIn;
   var hasOut = m.att && m.att.checkOut;
-  var monthSum = getMonthSummary(emp.id, t.ym), mt = monthSum.totals;
+  var monthSum = getMonthSummary(emp.id, tc.ym), mt = monthSum.totals;
   var attended = (mt.hadir||0) + (mt.telat||0);
   var workDays = monthSum.days.filter(function(d){ return d.status==='hadir' || d.status==='telat' || d.status==='alpha' || d.status==='akan_datang'; }).length;
   var onTimePct = attended ? Math.round((mt.hadir||0) / attended * 100) : null;
@@ -5437,7 +5441,7 @@ function renderBentoHero(emp, role){
   var isHod = role==='hod' || isHOD(emp.id);
   var deptEmps = DB.employees.filter(function(e){ return e.active!==false && emp.department && e.department===emp.department; });
   var deptCount = deptEmps.length;
-  var deptPresent = deptEmps.filter(function(e){ var a = ((DB.attendance[t.ym]||{})[e.id]||{})[t.day]; return a && a.checkIn; }).length;
+  var deptPresent = deptEmps.filter(function(e){ var ae = attendanceDayFor(e.id), a = ((DB.attendance[ae.ym]||{})[e.id]||{})[ae.day]; return a && a.checkIn; }).length;
 
   var topBadgeHtml = ''; /* badge durasi/timer di bagian atas hero card dihapus karena sudah ada di timer kerja bawah */
 
@@ -5474,7 +5478,7 @@ function renderBentoHero(emp, role){
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">'+
           '<div style="space-y:6px;">'+
             '<span style="background:#CEFF1C;color:#14141A;font-size:10px;font-weight:800;padding:3px 10px;border-radius:999px;letter-spacing:.05em;text-transform:uppercase;display:inline-flex;align-items:center;gap:5px;">'+
-              iconSvg('zap', 11)+' QUICK ATTENDANCE &bull; '+t.iso+
+              iconSvg('zap', 11)+' QUICK ATTENDANCE &bull; '+t.iso+(t.prev ? ' &middot; shift malam' : '')+
             '</span>'+
             '<div style="display:flex;align-items:center;gap:12px;margin:8px 0 3px;">'+avatarDashHtml(emp)+
               '<h2 style="font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0;color:#FFFFFF;">Halo, '+escapeHtml(emp.name)+'!</h2></div>'+
@@ -5556,6 +5560,7 @@ function renderAdminDashboardBase(){
   var todayHadir = 0, todayBelum = 0, todayCuti = 0, todayLibur = 0;
   var todayStaffList = [];
   emps.forEach(function(e){
+    var t = attendanceDayFor(e.id);   /* staf shift malam yang sedang bekerja lewat 00:00 tetap terhitung */
     var m = getMatchDay(e.id, t.ym, t.day);
     var isKerja = m.sched && m.sched.type === 'kerja';
     var hasIn = m.att && m.att.checkIn;
@@ -6272,6 +6277,7 @@ function renderHodAttendancePage(){
 
   var counts = {hadir:0, telat:0, alpha:0, cuti:0, libur:0, sakit:0, izin:0, akan_datang:0, lembur:0};
   var rows = filtered.map(function(e){
+    var t = attendanceDayFor(e.id);   /* shift malam lewat 00:00: tampilkan shift yang sedang berjalan */
     var m = getMatchDay(e.id, t.ym, t.day);
     if(counts[m.status]!==undefined) counts[m.status]++;
     var meta = STATUS_META[m.status];
@@ -7387,7 +7393,7 @@ function todayParts(){
 }
 
 function renderDashboardHeader(emp, includeKpi){
-  var t = todayParts();
+  var t = attendanceDayFor(emp.id);   /* shift malam lewat 00:00 tidak "reset" */
   var m = getMatchDay(emp.id, t.ym, t.day);
   var isWorkDay = m.sched && m.sched.type==='kerja';
   var hasIn = m.att && m.att.checkIn;
@@ -7404,13 +7410,13 @@ function renderDashboardHeader(emp, includeKpi){
   '<div class="dash-status-pill'+(hasIn?' done':'')+'">'+
     '<div class="dash-status-icon">'+(hasIn?iconSvg('calendarCheck',18):iconSvg('clock',18))+'</div>'+
     '<div><div class="dash-status-label">Masuk</div><div class="dash-status-value">'+(hasIn?m.att.checkIn:'&mdash;')+'</div>'+
-    '<div class="dash-status-date">'+formatDateID(t.iso)+'</div></div>'+
+    '<div class="dash-status-date">'+formatDateID(t.iso)+(t.prev ? ' &middot; shift malam' : '')+'</div></div>'+
   '</div>';
   var pulangPill = ''+
   '<div class="dash-status-pill'+(hasOut?' done':'')+'">'+
     '<div class="dash-status-icon">'+(hasOut?iconSvg('calendarCheck',18):iconSvg('clock',18))+'</div>'+
     '<div><div class="dash-status-label">Pulang</div><div class="dash-status-value">'+(hasOut?m.att.checkOut:'&mdash;')+'</div>'+
-    '<div class="dash-status-date">'+formatDateID(t.iso)+'</div></div>'+
+    '<div class="dash-status-date">'+formatDateID(t.iso)+(t.prev ? ' &middot; shift malam' : '')+'</div></div>'+
   '</div>';
   var statusRow = '<div class="dash-status-row">'+masukPill+pulangPill+'</div>';
 
@@ -7480,14 +7486,15 @@ function workStatusEffective(uid){
   if(!uid || String(uid).indexOf('g:')===0) return null;
   var today = todayISO();
   var s = (DB.workStatus||{})[uid];
-  var att = null;
+  var att = null, shiftIso = today;
   if(uid!=='hr' && typeof getEmployee==='function' && getEmployee(uid)){
-    var tp = todayParts();
+    var tp = attendanceDayFor(uid);      /* shift malam: status kerja tidak hilang saat 00:00 */
     var md = getMatchDay(uid, tp.ym, tp.day);
-    att = md && md.att;
+    att = md && md.att; shiftIso = tp.iso;
   }
-  if(s && s.date===today && s.k==='off') return null;
-  if(s && s.date===today && workStatusMeta(s.k)){
+  var sameDay = s && (s.date===today || s.date===shiftIso);
+  if(sameDay && s.k==='off') return null;
+  if(sameDay && workStatusMeta(s.k)){
     if(att && att.checkOut && s.at){
       var d = new Date(s.at), atHm = pad2(d.getHours())+':'+pad2(d.getMinutes());
       if(atHm <= att.checkOut) return null;
@@ -7591,7 +7598,7 @@ function tickWorkTimers(){
 }
 
 function renderTodayCheckinCard(empId){
-  var t = todayParts();
+  var t = attendanceDayFor(empId);   /* shift malam lewat 00:00 tidak "reset" */
   var m = getMatchDay(empId, t.ym, t.day);
   var isWorkDay = m.sched && m.sched.type==='kerja';
   var schedTxt = !m.sched ? 'Belum diatur' : (isWorkDay ? m.sched.start+'&ndash;'+m.sched.end : schedOffLabel(m.sched));
@@ -7609,7 +7616,7 @@ function renderTodayCheckinCard(empId){
   }
   return ''+
   '<div class="card">'+
-    '<div class="card-title">Jadwal Hari Ini &mdash; '+formatDateID(t.iso)+'</div>'+
+    '<div class="card-title">'+(t.prev ? 'Shift Malam Berlangsung' : 'Jadwal Hari Ini')+' &mdash; '+formatDateID(t.iso)+'</div>'+
     '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">'+
       '<div>'+
         '<div style="font-size:20px;font-weight:700;">'+schedTxt+'</div>'+
@@ -11407,6 +11414,7 @@ function renderTodayAlertsCard(){
   var t = todayParts();
   var rows = [];
   activeEmployees().forEach(function(e){
+    var t = attendanceDayFor(e.id);   /* shift malam lewat 00:00 */
     var m = getMatchDay(e.id, t.ym, t.day);
     if(!m.att || !m.att.checkIn) return;
     var flags = [];

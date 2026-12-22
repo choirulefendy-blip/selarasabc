@@ -117,6 +117,32 @@ function setNow(w, y, mo, d, h, mi){
   var lIn=null,lOut=null; items.forEach(function(it){ if(/Absen masuk pukul 23:00/.test(it.text)) lIn=it.ts; if(/Absen pulang pukul 07:00/.test(it.text)) lOut=it.ts; });
   ok(lIn && lOut && lOut>lIn, 'catatan lama tanpa waktu ISO: pulang lewat 00:00 tetap di hari berikutnya');
 
+  console.log('\n[8. Dashboard & status tidak "reset" setelah 00:00]');
+  S[25]={type:'kerja', start:'23:00', end:'07:00'}; A[25]={checkIn:'23:10', source:'self'};
+  setNow(w, 2026,11,26,1,0);
+  w.SESSION={role:'staff', empId:'E1'};
+  var emp=w.getEmployee('E1');
+  var card=w.renderTodayCheckinCard('E1');
+  ok(/Shift Malam Berlangsung/.test(card) && /23:10/.test(card), 'kartu absen dashboard: shift malam berjalan, jam masuk 23:10 tetap tampil');
+  var hdr=w.renderDashboardHeader(emp, false);
+  ok(/shift malam/.test(hdr) && /23:10/.test(hdr), 'header dashboard staf: tidak kembali ke "belum absen"');
+  var hero=w.renderBentoHero(emp, 'staff');
+  ok(/shift malam/.test(hero) && /23:10/.test(hero), 'kartu hero (Quick Attendance): masih menampilkan sesi semalam');
+  var ws=w.workStatusEffective('E1');
+  ok(ws && /bekerja/i.test(JSON.stringify(ws)), 'status kerja tetap "bekerja" setelah 00:00 (bukan offline)');
+  w.SESSION={role:'hr', empId:null, hrAccountId:null};
+  var alerts=w.renderTodayAlertsCard ? w.renderTodayAlertsCard() : '';
+  ok(!/Budi Malam[^<]{0,80}belum absen/i.test(alerts), 'kartu peringatan HR: staf shift malam tidak dianggap belum absen');
+
+  console.log('\n[9. Jadwal tidak sesuai kenyataan tetap aman]');
+  S[16]={type:'kerja', start:'08:00', end:'17:00'}; A[16]={checkIn:'23:00'};
+  ad=w.attendanceDayFor('E1', new R(2026,11,17,2,0));
+  ok(ad.day===16 && ad.prev, 'jadwal tertulis shift pagi tapi masuk 23:00: 02:00 tetap sesi tanggal 16');
+  S[13]={type:'kerja', start:'07:00', end:'15:00'}; A[13]={checkIn:'07:00'};
+  ad=w.attendanceDayFor('E1', new R(2026,11,14,1,0));
+  ok(ad.day===14, 'shift pagi lupa absen pulang: lewat tengah malam tetap hari baru');
+  delete A[16]; delete S[16]; delete A[13]; delete S[13];
+
   console.log('\n'+pass+' ok, '+fail+' FAIL');
   process.exit(fail?1:0);
 })();
