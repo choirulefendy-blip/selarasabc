@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="w_surface">#FFFFFF</color>
+    <color name="w_text">#14141A</color>
+    <color name="w_muted">#5B6280</color>
+    <color name="w_line">#E1E5F4</color>
+    <color name="w_tile">#ECEFFA</color>
+    <color name="w_accent">#374BFF</color>
+    <color name="w_danger">#DC2626</color>
+    <color name="w_danger_bg">#FEE2E2</color>
+    <color name="w_brand">#374BFF</color>
+    <color name="w_on_brand">#FFFFFF</color>
+    <color name="w_on_brand_muted">#D5DAFF</color>
+    <color name="w_lime">#CEFF1C</color>
+    <color name="w_track">#5C6DFF</color>
+</resources>

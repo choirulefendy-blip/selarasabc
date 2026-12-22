@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(SelarasWidgetPlugin.class);
         registerPlugin(AbcBarsPlugin.class);
         super.onCreate(savedInstanceState);
         /* Warna status bar & navigation bar terakhir (terang/gelap) dipakai sejak aplikasi dibuka. */
