@@ -4421,6 +4421,22 @@ function getMonthSummary(empId, ym){
   return {days:days, totals:totals};
 }
 
+/* Potongan BPJS: nominal manual per karyawan (emp.bpjsKesAmt / emp.bpjsTkAmt) bila diisi (0 = tidak dipotong);
+   bila kosong dihitung otomatis dari persentase di Pengaturan x gaji pokok. */
+function bpjsManual(v){ return v!==undefined && v!==null && v!=='' && isFinite(v); }
+function bpjsAuto(salary, pct){ return Math.round((Number(salary)||0) * (Number(pct)||0)/100); }
+function bpjsLabel(emp, kes){
+  var pct = kes ? DB.settings.bpjsKesehatanPct : DB.settings.bpjsKetenagakerjaanPct;
+  return (kes ? 'BPJS Kesehatan' : 'BPJS Ketenagakerjaan') + (bpjsManual(kes ? emp.bpjsKesAmt : emp.bpjsTkAmt) ? '' : ' ('+(pct||0)+'%)');
+}
+/* nominal dari form: "150.000" / "Rp 150000" -> 150000; kosong -> null (otomatis) */
+function bpjsParse(v){ var d = String(v||'').replace(/[^0-9]/g,''); return d==='' ? null : Number(d); }
+function pwSuggest(){
+  var c = 'abcdefghjkmnpqrstuvwxyz23456789', a = new Uint32Array(8), o = '';
+  if(window.crypto && crypto.getRandomValues) crypto.getRandomValues(a); else for(var i=0;i<8;i++) a[i] = Math.floor(Math.random()*4294967296);
+  for(var j=0;j<8;j++) o += c.charAt(a[j] % c.length);
+  return o;
+}
 function computePayroll(empId, ym){
   var emp = getEmployee(empId);
   if(!emp) return null;
@@ -4435,8 +4451,8 @@ function computePayroll(empId, ym){
   var allowances = (DB.otherAllowances[ym] && DB.otherAllowances[ym][empId]) || [];
   var allowancesTotal = allowances.reduce(function(s,a){ return s + (Number(a.amount)||0); }, 0);
   var grossEarnings = emp.baseSalary + mealAllowance + transportAllowance + allowancesTotal;
-  var bpjsKes = emp.bpjsKesehatanActive!==false ? Math.round(emp.baseSalary * (settings.bpjsKesehatanPct||0)/100) : 0;
-  var bpjsTK = emp.bpjsKetenagakerjaanActive!==false ? Math.round(emp.baseSalary * (settings.bpjsKetenagakerjaanPct||0)/100) : 0;
+  var bpjsKes = emp.bpjsKesehatanActive!==false ? (bpjsManual(emp.bpjsKesAmt) ? Number(emp.bpjsKesAmt) : bpjsAuto(emp.baseSalary, settings.bpjsKesehatanPct)) : 0;
+  var bpjsTK = emp.bpjsKetenagakerjaanActive!==false ? (bpjsManual(emp.bpjsTkAmt) ? Number(emp.bpjsTkAmt) : bpjsAuto(emp.baseSalary, settings.bpjsKetenagakerjaanPct)) : 0;
   var others = (DB.otherDeductions[ym] && DB.otherDeductions[ym][empId]) || [];
   var othersTotal = others.reduce(function(s,o){ return s + (Number(o.amount)||0); }, 0);
   var totalDeduction = lateDeduction + bpjsKes + bpjsTK + othersTotal;
@@ -5995,7 +6011,10 @@ function employeeModalHtml(emp){
       '</div>'+
       '<div class="form-row">'+
         '<div class="form-group"><label>Username (login staff)</label><input id="f_username" value="'+escapeHtml(e.username)+'"></div>'+
-        '<div class="form-group"><label>Password '+(e.id?'<span class="muted" style="font-weight:400;">(kosongkan jika tidak diganti)</span>':'')+'</label><input id="f_password" type="text" autocomplete="new-password" value="" placeholder="'+(e.id?'••••••• tersimpan':'Buat password')+'"></div>'+
+        '<div class="form-group"><label>Password '+(e.id?'<span class="muted" style="font-weight:400;">(kosongkan jika tidak diganti)</span>':'')+'</label><input id="f_password" type="text" autocomplete="new-password" value="" placeholder="'+(e.id?'••••••• tersimpan':'Buat password')+'">'+
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;"><button type="button" class="btn btn-secondary btn-sm" data-action="emp-pw-new">Buat Password Baru</button>'+
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="emp-pw-copy">Salin Login</button></div>'+
+          '<div class="muted" style="font-size:12px;margin-top:6px;">Password lama tersimpan terenkripsi dan tidak bisa ditampilkan. Bila staf lupa, buat password baru, salin, lalu Simpan.</div></div>'+
       '</div>'+
       '<div class="form-group"><label>Properti (bisa lebih dari satu)</label>'+propCheckboxes+'</div>'+
       '<div class="form-row">'+
@@ -6004,6 +6023,11 @@ function employeeModalHtml(emp){
       '</div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_bpjsKes" '+(e.bpjsKesehatanActive!==false?'checked':'')+'><label for="f_bpjsKes">Ikut BPJS Kesehatan</label></div>'+
       '<div class="checkbox-row"><input type="checkbox" id="f_bpjsTK" '+(e.bpjsKetenagakerjaanActive!==false?'checked':'')+'><label for="f_bpjsTK">Ikut BPJS Ketenagakerjaan</label></div>'+
+      '<div class="form-row">'+
+        '<div class="form-group"><label>Potongan BPJS Kesehatan (Rp/bulan)</label><input id="f_bpjsKesAmt" inputmode="numeric" value="'+(bpjsManual(e.bpjsKesAmt)?e.bpjsKesAmt:'')+'" placeholder="Otomatis: '+bpjsAuto(e.baseSalary, DB.settings.bpjsKesehatanPct)+'"></div>'+
+        '<div class="form-group"><label>Potongan BPJS Ketenagakerjaan (Rp/bulan)</label><input id="f_bpjsTkAmt" inputmode="numeric" value="'+(bpjsManual(e.bpjsTkAmt)?e.bpjsTkAmt:'')+'" placeholder="Otomatis: '+bpjsAuto(e.baseSalary, DB.settings.bpjsKetenagakerjaanPct)+'"></div>'+
+      '</div>'+
+      '<div class="muted" style="font-size:12px;margin:-4px 0 12px;">Isi nominal untuk menentukan potongan sendiri. Kosongkan untuk memakai persentase di Pengaturan.</div>'+
       '<div class="form-row">'+
         '<div class="form-group"><label>Kontrak berlaku s/d (opsional)</label><input type="date" id="f_contractUntil" value="'+escapeHtml(e.contractUntil||'')+'"></div>'+
         '<div class="form-group"><label>Jatah cuti / periode (hari)</label><input type="number" min="0" id="f_leaveQuota" value="'+(e.leaveQuota!=null && e.leaveQuota!=='' ? e.leaveQuota : '')+'" placeholder="'+leaveQuotaDefault()+' (bawaan)"></div>'+
@@ -7149,8 +7173,8 @@ function renderSlipPage(empId, editable){
     '<table class="slip-table">'+
       '<thead><tr><th>Potongan</th><th class="num">Jumlah</th></tr></thead>'+
       '<tbody>'+
-        '<tr><td>BPJS Kesehatan ('+(DB.settings.bpjsKesehatanPct||0)+'%)</td><td class="num">'+rupiah(p.bpjsKes)+'</td></tr>'+
-        '<tr><td>BPJS Ketenagakerjaan ('+(DB.settings.bpjsKetenagakerjaanPct||0)+'%)</td><td class="num">'+rupiah(p.bpjsTK)+'</td></tr>'+
+        '<tr><td>'+bpjsLabel(emp, true)+'</td><td class="num">'+rupiah(p.bpjsKes)+'</td></tr>'+
+        '<tr><td>'+bpjsLabel(emp, false)+'</td><td class="num">'+rupiah(p.bpjsTK)+'</td></tr>'+
         '<tr><td>Potongan Keterlambatan<div class="muted" style="font-size:11.5px;">'+lateDetail+'</div></td><td class="num">'+rupiah(p.lateDeduction)+'</td></tr>'+
         otherRowsHtml+
         '<tr class="slip-total-row"><td>Total Potongan</td><td class="num">'+rupiah(p.totalDeduction)+'</td></tr>'+
@@ -10195,8 +10219,8 @@ function downloadSlipPDF(empId){
   row('Total Pendapatan', rupiah(p.grossEarnings), y, true); y += 26;
 
   sectionHeader('POTONGAN', y); y += 22;
-  row('BPJS Kesehatan ('+(DB.settings.bpjsKesehatanPct||0)+'%)', rupiah(p.bpjsKes), y); y += 18;
-  row('BPJS Ketenagakerjaan ('+(DB.settings.bpjsKetenagakerjaanPct||0)+'%)', rupiah(p.bpjsTK), y); y += 18;
+  row(bpjsLabel(emp, true), rupiah(p.bpjsKes), y); y += 18;
+  row(bpjsLabel(emp, false), rupiah(p.bpjsTK), y); y += 18;
   row('Potongan Keterlambatan ('+p.summary.totals.totalLateMinutes+' menit)', rupiah(p.lateDeduction), y); y += 18;
   p.others.forEach(function(o){
     row(o.label, rupiah(o.amount), y); y += 18;
@@ -18627,6 +18651,14 @@ document.addEventListener('click', function(e){
   } else if(action==='close-modal'){
     STATE.deviceManageId = null;
     closeModal();
+  } else if(action==='emp-pw-new'){
+    document.getElementById('f_password').value = pwSuggest();
+    toast('Password baru dibuat. Salin dulu, lalu tekan Simpan.');
+  } else if(action==='emp-pw-copy'){
+    var cpPw = document.getElementById('f_password').value, cpUs = document.getElementById('f_username').value.trim();
+    if(!cpPw){ toast('Isi atau buat password baru dulu.'); return; }
+    var cpTx = 'Login ABC Selaras\nUsername: '+cpUs+'\nPassword: '+cpPw;
+    try{ navigator.clipboard.writeText(cpTx).then(function(){ toast('Username dan password disalin. Jangan lupa Simpan.'); }, function(){ window.prompt('Salin login ini:', cpTx); }); }catch(e){ window.prompt('Salin login ini:', cpTx); }
   } else if(action==='save-employee'){
     var id = el.getAttribute('data-id');
     var name = document.getElementById('f_name').value.trim();
@@ -18655,6 +18687,8 @@ document.addEventListener('click', function(e){
       bpjsKetenagakerjaanActive:document.getElementById('f_bpjsTK').checked,
       bpjsTkNo:(document.getElementById('f_bpjsTkNo').value||'').replace(/[^0-9]/g,'').slice(0,20),
       bpjsKesNo:(document.getElementById('f_bpjsKesNo').value||'').replace(/[^0-9]/g,'').slice(0,20),
+      bpjsKesAmt:bpjsParse(document.getElementById('f_bpjsKesAmt').value),
+      bpjsTkAmt:bpjsParse(document.getElementById('f_bpjsTkAmt').value),
       contractUntil:document.getElementById('f_contractUntil').value || '',
       leaveQuota:document.getElementById('f_leaveQuota').value==='' ? null : Math.max(0, +document.getElementById('f_leaveQuota').value||0),
       active:document.getElementById('f_active').checked,
