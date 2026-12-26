@@ -25,7 +25,6 @@
 4. Jika menemukan kartu ini, mohon|4. If found, please
 4. Kelola Data Karyawan|4. Manage Employee Data
 5. Tinjau KPI|5. Review KPIs
-9 jam+ (lembur)|9+ hours (overtime)
 AI menyusun…|AI is drafting…
 Absen|Attendance
 Absen Masuk|Clock In
@@ -829,7 +828,6 @@ Status Saat Ini|Current Status
 Status persetujuan, pengumuman HR, dan pemberitahuan sistem lain.|Approval status, HR announcements, and other system alerts.
 Struktur Organisasi|Organization Chart
 Struktur organisasi group belum dibuat. Hubungi HR.|The group org chart hasn't been created yet. Contact HR.
-Sudah 8 jam kerja. Jangan lupa Absen Pulang.|8 working hours done. Don't forget to clock out.
 Susun Otomatis dari Data Karyawan|Auto-build from Employee Data
 Tambah|Add
 Tambah Akun HR|Add HR Account
@@ -946,7 +944,12 @@ hari tanpa keterangan|days without notice
 karyawan ABC Hospitality Group.|employees of ABC Hospitality Group.
 kembalikan ke HR Department.|return it to the HR Department.
 otomatis terhapus 30 hari setelah selesai.|deleted automatically 30 days after completion.
-target 8 jam|8-hour target
 untuk membuat dari data karyawan, lalu rapikan.|to build from employee data, then tidy up.
 untuk memulai chat atau membuat grup.|to start a chat or create a group.
 untuk mulai mendata inventaris departemen.|to start recording department inventory.
+Absen Masuk untuk Hari Ini|Clock In for Today
+Sudah mau mulai shift berikutnya?|Ready to start your next shift?
+Lupa absen pulang shift kemarin dan mau mulai shift hari ini?|Forgot to clock out yesterday and want to start today's shift?
+Shift Kemarin Selesai|Yesterday's Shift Completed
+Shift Malam Berlangsung|Night Shift in Progress
+Absensi Shift Malam (berjalan)|Night Shift Attendance (in progress)

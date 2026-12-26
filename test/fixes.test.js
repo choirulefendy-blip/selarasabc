@@ -17,7 +17,7 @@ function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 
   console.log('\n[Target jam kerja mengikuti shift]');
   ok(w.shiftTargetMin({type:'kerja', start:'09:00', end:'13:00'})===240 && w.shiftTargetMin({type:'kerja', start:'09:00', end:'14:00'})===300, 'shift 4 jam / 5 jam -> target 4 / 5 jam');
-  ok(w.shiftTargetMin({type:'kerja', start:'09:00', end:'17:00'})===480 && w.shiftTargetMin({type:'kerja', start:'08:00', end:'17:00'})===480, 'shift penuh tetap 8 jam');
+  ok(w.shiftTargetMin({type:'kerja', start:'09:00', end:'17:00'})===480 && w.shiftTargetMin({type:'kerja', start:'08:00', end:'17:00'})===540, 'shift 09-17 = 8 jam, 08-17 = 9 jam (sesuai jadwal)');
   ok(w.shiftTargetMin({type:'kerja', start:'22:00', end:'03:00'})===300, 'shift malam lintas hari dihitung benar');
   w.DB.schedules[ym].S1[1] = {type:'kerja', start:'09:00', end:'14:00'};
   w.DB.attendance[ym].S1[1] = {checkIn:'09:30', checkOut:'14:40'};

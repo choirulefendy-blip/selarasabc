@@ -128,17 +128,18 @@ function prefsOf(db, aud) { const np = db.notifPrefs || {}; return aud === 'hr' 
 function allowCat(db, aud, cat) { const p = prefsOf(db, aud); return p.enabled !== false && p[cat] !== false; }
 export function runAttMissing(db, nowMs) {
   const out = [];
-  const w = nsWib(nowMs), ym = w.y + '-' + pad2(w.m + 1);
   db.attMissSent = db.attMissSent || {};
   const hodsOf = (dept) => ((db.departmentHods || {})[dept] || []);
   const groups = {};   // penerima -> [teks]
-  for (const e of (db.employees || []).filter((x) => x.active)) {
+  // kemarin (shift malam yang masih berjalan setelah 00:00) + hari ini
+  for (const e of (db.employees || []).filter((x) => x.active)) for (const off of [-1, 0]) {
+    const w = nsWib(nowMs + off * 86400000), ym = w.y + '-' + pad2(w.m + 1);
     const sc = (((db.schedules || {})[ym] || {})[e.id] || {})[w.d];
     if (!sc || sc.type !== 'kerja' || !sc.start) continue;
     const startMs = nsOccMs(w.y, w.m, w.d, sc.start);
     let endMs = nsOccMs(w.y, w.m, w.d, sc.end || '23:59'); if (endMs <= startMs) endMs += 86400000;
     if (nowMs < startMs + ATT_MISS_MIN * 60000 || nowMs >= endMs) continue;
-    if (db.attMissSent[e.id] === w.iso) continue;
+    if ((db.attMissSent[e.id] || '') >= w.iso) continue;
     const att = (((db.attendance || {})[ym] || {})[e.id] || {})[w.d];
     if (att && att.checkIn) continue;
     db.attMissSent[e.id] = w.iso;
@@ -148,7 +149,7 @@ export function runAttMissing(db, nowMs) {
     if (allowCat(db, 'hr', 'attMissing')) (groups.hr = groups.hr || []).push(line);
     for (const h of hodsOf(e.department)) { if (h !== e.id && allowCat(db, h, 'attMissing')) (groups[h] = groups[h] || []).push(line); }
     if (allowCat(db, e.id, 'shift')) {
-      out.push({ to: e.id, text: '⚠️ Kamu belum absen masuk hari ini (jadwal ' + sc.start + '). Segera absen ya!', link: 'checkin', cat: 'shift', title: 'Belum absen masuk' });
+      out.push({ to: e.id, text: '⚠️ Kamu belum absen masuk (jadwal ' + sc.start + '). Segera absen ya!', link: 'checkin', cat: 'shift', title: 'Belum absen masuk' });
     }
   }
   for (const k of Object.keys(groups)) {
@@ -168,27 +169,36 @@ export function runAttMissing(db, nowMs) {
 async function main() {
   if (!SUPABASE_URL || !ANON) { console.log('Supabase belum diatur; lewati.'); return; }
   const h = { apikey: ANON, Authorization: 'Bearer ' + ANON };
-  const r = await fetch(SUPABASE_URL + '/rest/v1/kv_store?key=eq.hrdb&select=value', { headers: h });
-  if (!r.ok) throw new Error('Gagal membaca data: HTTP ' + r.status);
-  const rows = await r.json();
-  if (!rows.length || !rows[0].value) { console.log('Data kosong.'); return; }
-  const db = JSON.parse(rows[0].value);
-  const nowMs = Date.now();
-  const sent = runDue(db, nowMs);
-  const shifts = runShiftReminders(db, nowMs);
-  if (shifts.length) console.log('Pengingat shift: ' + shifts.length + ' orang');
-  sent.push(...shifts);
-  const miss = runAttMissing(db, nowMs);
-  if (miss.length) console.log('Belum absen: ' + miss.length + ' notifikasi');
-  sent.push(...miss);
-  if (!sent.length) { console.log('Tidak ada jadwal yang jatuh tempo.'); return; }
-  if (DRY) { console.log('[dry] ' + sent.length + ' notifikasi'); return; }
-  const w = await fetch(SUPABASE_URL + '/rest/v1/kv_store', {
-    method: 'POST',
-    headers: { ...h, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify({ key: 'hrdb', value: JSON.stringify(db), updated_at: new Date().toISOString() }),
-  });
-  if (!w.ok) throw new Error('Gagal menyimpan: HTTP ' + w.status);
+  // Tulis hanya bila data belum berubah sejak dibaca. Kalau ada yang absen/menyimpan di sela itu,
+  // baca ulang dan hitung ulang: script ini tidak boleh menimpa absen yang baru masuk.
+  let sent = [];
+  for (let n = 0; ; n++) {
+    const r = await fetch(SUPABASE_URL + '/rest/v1/kv_store?key=eq.hrdb&select=value,updated_at', { headers: h });
+    if (!r.ok) throw new Error('Gagal membaca data: HTTP ' + r.status);
+    const rows = await r.json();
+    if (!rows.length || !rows[0].value) { console.log('Data kosong.'); return; }
+    const db = JSON.parse(rows[0].value);
+    const nowMs = Date.now();
+    sent = runDue(db, nowMs);
+    const shifts = runShiftReminders(db, nowMs);
+    if (shifts.length) console.log('Pengingat shift: ' + shifts.length + ' orang');
+    sent.push(...shifts);
+    const miss = runAttMissing(db, nowMs);
+    if (miss.length) console.log('Belum absen: ' + miss.length + ' notifikasi');
+    sent.push(...miss);
+    if (!sent.length) { console.log('Tidak ada jadwal yang jatuh tempo.'); return; }
+    if (DRY) { console.log('[dry] ' + sent.length + ' notifikasi'); return; }
+    const w = await fetch(SUPABASE_URL + '/rest/v1/kv_store?key=eq.hrdb&updated_at=eq.' + encodeURIComponent(rows[0].updated_at) + '&select=key', {
+      method: 'PATCH',
+      headers: { ...h, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify({ value: JSON.stringify(db), updated_at: new Date().toISOString() }),
+    });
+    if (!w.ok) throw new Error('Gagal menyimpan: HTTP ' + w.status);
+    if ((await w.json()).length) break;
+    if (n >= 5) throw new Error('Data terus berubah, dicoba lagi di putaran berikutnya.');
+    console.log('Data berubah saat diproses, ulangi (' + (n + 1) + ').');
+    await new Promise((res) => setTimeout(res, 300 + Math.random() * 700));
+  }
   if (PUSH_URL) {
     for (const x of sent) {
       if (x.push === false) continue;
