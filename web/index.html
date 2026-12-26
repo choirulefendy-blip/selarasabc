@@ -1973,7 +1973,7 @@ function aiContext(){
   if(role==='hod' && me){
     var team = getTeamForHod(me.id).filter(function(e){ return e.id!==me.id; });
     if(team.length) L.push('Tim saya ('+getHodDepartments(me.id).join(', ')+') hari ini: '+team.map(function(e){
-      var sc = ((DB.schedules[ym]||{})[e.id]||{})[t.day], a = ((DB.attendance[ym]||{})[e.id]||{})[t.day];
+      var p = attendanceDayFor(e.id), sc = ((DB.schedules[p.ym]||{})[e.id]||{})[p.day], a = ((DB.attendance[p.ym]||{})[e.id]||{})[p.day];
       return e.name+' — '+aiSchedText(sc)+(a && a.checkIn ? ', masuk '+a.checkIn : (schedKind(sc)==='kerja' ? ', belum absen' : ''));
     }).join('; ')+'.');
     var tids = team.map(function(e){ return e.id; });
@@ -1986,7 +1986,7 @@ function aiContext(){
     emps.forEach(function(e){ var d = e.department||'Lainnya'; (byDept[d] = byDept[d] || []).push(e); });
     L.push('Karyawan aktif: '+emps.length+' ('+Object.keys(byDept).map(function(d){ return d+' '+byDept[d].length; }).join(', ')+').');
     var notIn = [], inCnt = 0, sched = 0;
-    emps.forEach(function(e){ var sc = ((DB.schedules[ym]||{})[e.id]||{})[t.day], a = ((DB.attendance[ym]||{})[e.id]||{})[t.day];
+    emps.forEach(function(e){ var p = attendanceDayFor(e.id), sc = ((DB.schedules[p.ym]||{})[e.id]||{})[p.day], a = ((DB.attendance[p.ym]||{})[e.id]||{})[p.day];
       if(schedKind(sc)==='kerja'){ sched++; if(a && a.checkIn) inCnt++; else notIn.push(e.name+' ('+(e.department||'-')+', shift '+sc.start+')'); } });
     L.push('Hari ini: '+sched+' orang dijadwalkan kerja, '+inCnt+' sudah absen masuk.'+(notIn.length ? ' Belum absen: '+notIn.slice(0,25).join('; ')+'.' : ''));
     L.push('Rekap per departemen '+monthLabel(ym)+': '+Object.keys(byDept).map(function(d){
@@ -3408,13 +3408,26 @@ function supabaseHeaders(extra){
 }
 
 function supabaseGet(key){
-  var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&select=value';
+  var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&select=value,updated_at';
   return fetch(url, {method:'GET', headers: supabaseHeaders()}).then(function(res){
     if(!res.ok) throw new Error('HTTP '+res.status);
     return res.json();
   }).then(function(rows){
-    return (rows && rows.length && rows[0].value!=null) ? {key:key, value:rows[0].value} : null;
+    return (rows && rows.length && rows[0].value!=null) ? {key:key, value:rows[0].value, stamp:rows[0].updated_at||''} : null;
   });
+}
+/* Tulis HANYA bila baris di server masih sama dengan yang tadi dibaca (updated_at belum berubah).
+   Hasil false = ada perangkat lain yang menyimpan lebih dulu; pemanggil wajib baca & gabungkan ulang. */
+function supabaseSetIf(key, value, stamp){
+  var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&updated_at=eq.'+encodeURIComponent(stamp)+'&select=key';
+  return fetch(url, {
+    method:'PATCH',
+    headers: supabaseHeaders({'Content-Type':'application/json','Prefer':'return=representation'}),
+    body: JSON.stringify({value:value, updated_at:new Date().toISOString()})
+  }).then(function(res){
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    return res.json();
+  }).then(function(rows){ return !!(rows && rows.length); });
 }
 function supabaseSet(key, value){
   var url = SUPABASE_URL+'/rest/v1/kv_store';
@@ -3946,12 +3959,22 @@ function saveDB(silent){
      perangkat ini tidak menghapus data milik orang lain (mis. absen yang baru masuk dari HP lain).
      Akar masalahnya: semua data ada di satu baris, jadi tulisan dari salinan lama bisa menimpa. */
   var canMerge = hasRemoteStorage() && BACKEND==='supabase';
-  var pre = canMerge ? remoteGet('hrdb').then(function(res){
-      if(res && res.value){ try{ mergeLiveData(JSON.parse(res.value)); }catch(e){} }
-    }).catch(function(){ /* gagal menarik: tetap lanjut menulis, jangan blokir */ }) : Promise.resolve();
-  return pre.then(function(){
-    return storageSet('hrdb', JSON.stringify(DB));
-  }).catch(function(){
+  var attempt = function(left){
+    var stamp = '';
+    var pre = canMerge ? remoteGet('hrdb').then(function(res){
+        if(res && res.value){ mergeLiveData(JSON.parse(res.value)); stamp = res.stamp || ''; }
+      }).catch(function(){ stamp = ''; /* gagal menarik: tetap lanjut menulis, jangan blokir */ }) : Promise.resolve();
+    return pre.then(function(){
+      var v = JSON.stringify(DB);
+      if(!stamp || left <= 0) return storageSet('hrdb', v);
+      return supabaseSetIf('hrdb', v, stamp).then(function(saved){
+        if(saved){ STORAGE_MODE = 'remote-supabase'; return {key:'hrdb', value:v}; }
+        /* perangkat lain menyimpan di sela baca & tulis (sering terjadi di koneksi lambat): gabungkan lagi */
+        return new Promise(function(r){ setTimeout(r, 120 + Math.random()*380); }).then(function(){ return attempt(left-1); });
+      }, function(){ return storageSet('hrdb', v); });
+    });
+  };
+  return attempt(4).catch(function(){
     if(!silent) toast('Gagal menyimpan data.');
   });
 }
@@ -4280,46 +4303,104 @@ function renderScheduleCalendar(empId, ym){
 }
 
 /* ---------- SHIFT MALAM (melewati tengah malam) ----------
-   Absen selalu memakai tanggal MULAI shift. Shift 23:00-07:00 tanggal 20 tetap tercatat di
-   tanggal 20 walau absen pulang dilakukan tanggal 21 pukul 07:00, jadi setelah 00:00 absen masuk
-   semalam tidak "hilang" dan absen pulang menempel ke catatan yang benar. */
+   Semua tampilan & pencatatan memakai tanggal MULAI shift, bukan tanggal kalender. Shift 23:00-07:00
+   tanggal 20 tetap "tanggal 20" sampai selesai, walau absen pulangnya tanggal 21 pukul 07:00.
+   SATU-SATUNYA sumber "hari ini" untuk absen, timer, status, tugas harian, dan rekap kerja:
+   attendanceDayFor() / shiftDayISO(). Jangan pakai todayISO() untuk hal yang mengikuti shift. */
 var OVERNIGHT_OUT_GRACE_MIN = 300;   /* absen pulang masih bisa sampai 5 jam setelah jadwal selesai */
+var SHIFT_DONE_HOLD_MIN = 360;       /* setelah absen pulang, shift yang selesai tetap tampil 6 jam */
+var SHIFT_NEXT_SHOW_MIN = 180;       /* ...atau sampai 3 jam sebelum shift berikutnya */
+var SHIFT_EARLY_IN_MIN = 120;        /* shift mulai 00:00-02:59: boleh absen masuk 2 jam sebelumnya (tanggal kalender kemarin) */
 function schedCrossesMidnight(s){
   if(!s || s.type!=='kerja' || !s.start || !s.end) return false;
   return timeToMinutes(s.end) <= timeToMinutes(s.start);
 }
+/* rentang jadwal dalam menit sejak 00:00 tanggal shift (selesai lewat tengah malam > 1440); null bila bukan hari kerja */
+function schedSpan(s){
+  if(!s || s.type!=='kerja' || !s.start || !s.end) return null;
+  var a = timeToMinutes(s.start), b = timeToMinutes(s.end);
+  if(a===null || b===null || isNaN(a) || isNaN(b)) return null;
+  return {start:a, end: b<=a ? b+1440 : b};
+}
+/* jam absen dalam menit sejak 00:00 tanggal shift: > 1440 = setelah tengah malam, negatif = datang awal di malam sebelumnya */
+function attInAbs(rec, sched){
+  var m = timeToMinutes(rec.checkIn), sp = schedSpan(sched);
+  if(m===null || !sp) return m;
+  if(sp.end > 1440 && sp.start - m > 720) return m + 1440;
+  if(m - 1440 >= sp.start - SHIFT_NEXT_SHOW_MIN) return m - 1440;
+  return m;
+}
+function attOutAbs(rec, sched){
+  var i = attInAbs(rec, sched), o = timeToMinutes(rec.checkOut);
+  if(o===null || i===null) return o;
+  while(o < i) o += 1440;
+  if(i < 0 && o - 1440 >= i) o -= 1440;
+  return o;
+}
+/* waktu absen (ms). Memakai waktu asli dari HP bila cocok dengan jamnya; kalau jam diubah HR, dihitung dari tanggal shift */
+function attStampMs(iso, hm, absMin, at){
+  if(at){ var d = new Date(at); if(!isNaN(d) && pad2(d.getHours())+':'+pad2(d.getMinutes())===hm && Math.abs(d.getTime() - new Date(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10)).getTime()) < 72*3600000) return d.getTime(); }
+  return new Date(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10), 0, absMin||0, 0).getTime();
+}
+function attInMs(iso, rec, sched){ return rec && rec.checkIn ? attStampMs(iso, rec.checkIn, attInAbs(rec, sched), rec.checkInAt) : 0; }
+function attOutMs(iso, rec, sched){ return rec && rec.checkOut ? attStampMs(iso, rec.checkOut, rec.checkIn ? attOutAbs(rec, sched) : timeToMinutes(rec.checkOut), rec.checkOutAt) : 0; }
 function attDayParts(dt){
   var ym = dt.getFullYear()+'-'+pad2(dt.getMonth()+1);
-  return {ym:ym, day:dt.getDate(), iso:ym+'-'+pad2(dt.getDate()), prev:false};
+  return {ym:ym, day:dt.getDate(), iso:ym+'-'+pad2(dt.getDate()), prev:false, next:false, done:false, over:false};
 }
-/* Hari absen yang sedang aktif bagi karyawan pada waktu 'now'. prev:true = masih shift kemarin. */
+/* Hari absen yang sedang aktif bagi karyawan pada waktu 'now'.
+   prev: shift yang mulai kemarin; next: datang awal untuk shift dini hari besok;
+   done: shift itu sudah absen pulang; over: jadwalnya sudah selesai tapi belum absen pulang. */
 function attendanceDayFor(empId, now){
   now = now || new Date();
-  var t = attDayParts(now), yd = attDayParts(new Date(now.getFullYear(), now.getMonth(), now.getDate()-1));
-  var recOf = function(p){ return (DB.attendance && DB.attendance[p.ym] && DB.attendance[p.ym][empId] && DB.attendance[p.ym][empId][p.day]) || null; };
-  var tRec = recOf(t);
-  if(tRec && tRec.checkIn) return t;                       /* sudah mulai absen hari ini */
-  var yRec = recOf(yd);
-  var ys = (DB.schedules && DB.schedules[yd.ym] && DB.schedules[yd.ym][empId] && DB.schedules[yd.ym][empId][yd.day]) || null;
-  var night = schedCrossesMidnight(ys);
-  var nowAbs = 1440 + now.getHours()*60 + now.getMinutes();   /* menit sejak 00:00 kemarin */
-  if(yRec && yRec.checkIn && !yRec.checkOut){
-    /* sesi kemarin masih terbuka: absen pulang tetap untuk shift kemarin sampai batas waktunya */
-    /* batas = yang lebih lama antara jadwal selesai dan jam masuk + 8 jam, supaya tetap benar
-       walau jadwal kemarin belum diatur / tidak sesuai (mis. tertulis shift pagi tapi masuk 23:00) */
-    var inAbs = timeToMinutes(yRec.checkIn);
-    var schedEnd = (ys && ys.type==='kerja' && ys.end) ? timeToMinutes(ys.end) + (night ? 1440 : 0) : 0;
-    var endAbs = Math.max(schedEnd, inAbs + 480);
-    if(nowAbs <= endAbs + OVERNIGHT_OUT_GRACE_MIN){ yd.prev = true; return yd; }
+  var dayAt = function(off){ return attDayParts(new Date(now.getFullYear(), now.getMonth(), now.getDate()+off, 12)); };
+  var cell = function(src, p){ return (src && src[p.ym] && src[p.ym][empId] && src[p.ym][empId][p.day]) || null; };
+  var t = dayAt(0), yd = dayAt(-1), nx = dayAt(1);
+  var tRec = cell(DB.attendance, t), tSp = schedSpan(cell(DB.schedules, t));
+  var tIn = !!(tRec && tRec.checkIn);
+  t.done = tIn && !!tRec.checkOut;
+  var nowMin = now.getHours()*60 + now.getMinutes();
+
+  /* shift besok mulai dini hari (mis. 00:00-08:00) dan datang sebelum tengah malam -> dicatat di tanggal shift-nya */
+  if(!tIn || t.done){
+    var nSp = schedSpan(cell(DB.schedules, nx)), nRec = cell(DB.attendance, nx);
+    if(nSp && nSp.start < SHIFT_NEXT_SHOW_MIN){
+      if(nRec && nRec.checkIn && attInAbs(nRec, cell(DB.schedules, nx)) < 0){ nx.next = true; nx.done = !!nRec.checkOut; return nx; }
+      if(nowMin - 1440 >= nSp.start - SHIFT_EARLY_IN_MIN && !(tSp && tSp.end > 1440 && !tIn)){ nx.next = true; return nx; }
+    }
   }
-  if(night && !(yRec && yRec.checkIn)){
+  if(tIn) return t;                                        /* sudah mulai absen hari ini */
+
+  var yRec = cell(DB.attendance, yd), ys = cell(DB.schedules, yd), ySp = schedSpan(ys);
+  var nowAbs = 1440 + nowMin;                              /* menit sejak 00:00 kemarin */
+  var tStart = tSp ? 1440 + tSp.start : Infinity;          /* mulai shift hari ini */
+  if(yRec && yRec.checkIn && !yRec.checkOut){
+    /* shift kemarin belum absen pulang: tetap shift kemarin sampai jadwal selesai + toleransi.
+       Jadwal dipakai bila cocok dengan jam masuknya; bila tidak ada / tidak cocok: jam masuk + 8 jam. */
+    var inA = attInAbs(yRec, ys); if(inA > nowAbs) inA -= 1440;
+    var endA = (ySp && inA >= ySp.start - 240 && inA < ySp.end) ? ySp.end : inA + WORK_TARGET_MIN;
+    var giveUp = nowAbs >= endA + 120 && nowAbs >= tStart - 60;   /* lupa absen pulang & shift hari ini segera mulai */
+    if(nowAbs <= endA + OVERNIGHT_OUT_GRACE_MIN && !giveUp){ yd.prev = true; yd.over = nowAbs >= endA; return yd; }
+  } else if(yRec && yRec.checkIn){
+    /* sudah absen pulang: tampilkan shift yang selesai dulu, jangan langsung loncat ke hari baru yang kosong */
+    if(nowAbs < attOutAbs(yRec, ys) + SHIFT_DONE_HOLD_MIN && nowAbs < tStart - SHIFT_NEXT_SHOW_MIN){ yd.prev = true; yd.done = true; return yd; }
+  } else if(ySp && ySp.end > 1440){
     /* belum absen masuk shift malam kemarin dan sekarang sudah lewat 00:00: masih paruh awal
        shift -> dicatat sebagai masuk (telat) shift kemarin, bukan absen hari baru */
-    var sAbs = timeToMinutes(ys.start), eAbs = timeToMinutes(ys.end) + 1440;
-    if(nowAbs < sAbs + Math.floor((eAbs - sAbs)/2)){ yd.prev = true; return yd; }
+    if(nowAbs < ySp.start + Math.floor((ySp.end - ySp.start)/2) && nowAbs < tStart - 60){ yd.prev = true; return yd; }
   }
   return t;
 }
+/* tanggal shift aktif (ISO). Untuk akun tanpa data karyawan (HR) = tanggal kalender. */
+function shiftDayISO(empId, now){ return empId ? attendanceDayFor(empId, now).iso : (now ? attDayParts(now).iso : todayISO()); }
+/* tanggal yang termasuk "hari ini": tanggal shift aktif + tanggal kalender (bila shift melewati 00:00) */
+function shiftDayList(empId, now){ var a = shiftDayISO(empId, now), c = now ? attDayParts(now).iso : todayISO(); return a===c ? [a] : [a, c]; }
+function shiftDayTitle(p, dflt){
+  if(p && p.prev) return p.done ? 'Shift Kemarin Selesai' : 'Shift Malam Berlangsung';
+  if(p && p.next) return p.done ? 'Shift Selesai' : 'Shift Dini Hari';
+  return dflt;
+}
+function shiftDayNote(p){ return p && p.prev ? (p.done ? ' &middot; shift kemarin' : ' &middot; shift malam') : (p && p.next ? ' &middot; shift dini hari' : ''); }
 
 function getMatchDay(empId, ym, day){
   var wd = weekdayOf(ym, day);
@@ -4347,21 +4428,22 @@ function getMatchDay(empId, ym, day){
     if(lv) return {day:day, weekday:wd, status: /sakit/i.test(lv.type) ? 'sakit' : (/izin/i.test(lv.type) ? 'izin' : 'cuti'), sched:sched, att:att, lateMinutes:0, leaveReq:lv};
     var today = new Date(); today.setHours(0,0,0,0);
     var thisDay = new Date(ymParts(ym).y, ymParts(ym).m-1, day);
-    if(thisDay.getTime() > today.getTime()){
+    var nowD = new Date();
+    /* hari ini tapi shift-nya belum mulai: belum bisa disebut Alpha (termasuk tepat setelah 00:00) */
+    if(thisDay.getTime() > today.getTime() || (thisDay.getTime()===today.getTime() && sched.start && nowD.getHours()*60+nowD.getMinutes() < timeToMinutes(sched.start))){
       return {day:day, weekday:wd, status:'akan_datang', sched:sched, att:att, lateMinutes:0};
     }
     return {day:day, weekday:wd, status:'alpha', sched:sched, att:att, lateMinutes:0};
   }
   var startMin = timeToMinutes(sched.start);
   var grace = DB.settings.gracePeriodMinutes || 0;
-  var inMin = timeToMinutes(att.checkIn);
-  /* shift malam: masuk setelah 00:00 (mis. 00:20 untuk shift 23:00) = telat, bukan datang awal */
-  if(schedCrossesMidnight(sched) && inMin < startMin - 360) inMin += 1440;
+  /* shift malam: masuk 00:20 untuk shift 23:00 = telat; masuk 23:45 untuk shift 00:00 = datang awal */
+  var inMin = attInAbs(att, sched);
   var lateBy = inMin - startMin - grace;
   var flex = flexInfo(empId, att, sched);
   if(lateBy > 0){
     if(flex && flex.covered){
-      /* jam fleksibel: datang lebih lambat tapi bekerja >= 8 jam -> tidak dihitung telat */
+      /* jam fleksibel: datang lebih lambat tapi jam kerjanya terpenuhi -> tidak dihitung telat */
       return {day:day, weekday:wd, status:'hadir', sched:sched, att:att, lateMinutes:0, flex:flex, flexLateRaw:lateBy};
     }
     return {day:day, weekday:wd, status:'telat', sched:sched, att:att, lateMinutes:lateBy, flex:flex, flexLateRaw:flex ? lateBy : 0};
@@ -4370,8 +4452,9 @@ function getMatchDay(empId, ym, day){
 }
 
 /* ---------- JAM FLEKSIBEL (Marketing, Sales, Finance, Accounting, Purchasing) ----------
-   Telat masuk tidak dihitung bila total jam kerja (masuk -> pulang) mencapai 8 jam.
-   Kelebihan dari 8 jam dicatat sebagai lembur (informasi). */
+   Telat masuk tidak dihitung bila total jam kerja (masuk -> pulang) mencapai durasi shift di jadwal,
+   paling banyak 8 jam (shift 5 jam cukup 5 jam; shift 09:00-18:00 tetap cukup 8 jam karena ada istirahat).
+   Kelebihan dari durasi jadwal dicatat sebagai lembur (informasi). */
 var FLEX_DEPT_KEYWORDS = ['marketing','sales','finance','accounting','akuntansi','keuangan','purchasing','pembelian'];
 var FLEX_OT_MIN_SHOW = 30;
 function flexDeptDefault(dept){ var d = String(dept||'').toLowerCase(); return FLEX_DEPT_KEYWORDS.some(function(k){ return d.indexOf(k)!==-1; }); }
@@ -4384,13 +4467,13 @@ function isFlexDept(dept){
 function isFlexEmp(empId){ var e = getEmployee(empId); return !!(e && isFlexDept(e.department)); }
 function flexInfo(empId, att, sched){
   if(!att || !att.checkIn || !isFlexEmp(empId)) return null;
-  var tg = shiftTargetMin(sched);
+  var full = shiftTargetMin(sched), tg = Math.min(full, WORK_TARGET_MIN);
   var a = timeToMinutes(att.checkIn);
   var needOut = minToHm((a + tg) % 1440);
   if(!att.checkOut) return {covered:false, pending:true, needOut:needOut, workedMin:0, extraMin:0, targetMin:tg};
   var b = timeToMinutes(att.checkOut); if(b < a) b += 1440;
   var w = b - a;
-  return {covered: w >= tg, pending:false, needOut:needOut, workedMin:w, extraMin:Math.max(0, w - tg), targetMin:tg};
+  return {covered: w >= tg, pending:false, needOut:needOut, workedMin:w, extraMin:Math.max(0, w - full), targetMin:tg};
 }
 function fmtMinHM(m){ m = Math.round(m||0); var h = Math.floor(m/60), r = m%60; return ((h ? h+'j ' : '')+(r||!h ? r+'m' : '')).trim(); }
 function flexNoteHtml(m){
@@ -5380,7 +5463,7 @@ function bottomNavHtml(){
 function notifKind(n){
   var m = String(n.message||''), c = n.category||'';
   if(c==='hrmsg' || /^Pesan HR/.test(m)) return {k:'hr', icon:'megaphone', tag:'Pesan HR'};
-  if(c==='reminder' || /8 jam kerja|Pengingat|Jadwal servis|Versi baru|terlambat|telat|di luar jangkauan|di luar radius|belum absen/i.test(m)) return {k:'sys', icon:'bell', tag:'Sistem'};
+  if(c==='reminder' || /Sudah [^.]* kerja|Pengingat|Jadwal servis|Versi baru|terlambat|telat|di luar jangkauan|di luar radius|belum absen/i.test(m)) return {k:'sys', icon:'bell', tag:'Sistem'};
   if(/^Pengumuman/i.test(m) || c==='announcement') return {k:'ann', icon:'megaphone', tag:'Pengumuman'};
   if(/chat|pesan baru/i.test(m)) return {k:'chat', icon:'chat', tag:''};
   if(/cuti|lembur|jadwal|KPI|form|disetujui|ditolak|PO |purchase/i.test(m)) return {k:'appr', icon:'calendarCheck', tag:''};
@@ -5521,7 +5604,7 @@ function renderBentoHero(emp, role){
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">'+
           '<div style="space-y:6px;">'+
             '<span style="background:#CEFF1C;color:#14141A;font-size:10px;font-weight:800;padding:3px 10px;border-radius:999px;letter-spacing:.05em;text-transform:uppercase;display:inline-flex;align-items:center;gap:5px;">'+
-              iconSvg('zap', 11)+' QUICK ATTENDANCE &bull; '+t.iso+(t.prev ? ' &middot; shift malam' : '')+
+              iconSvg('zap', 11)+' QUICK ATTENDANCE &bull; '+t.iso+shiftDayNote(t)+
             '</span>'+
             '<div style="display:flex;align-items:center;gap:12px;margin:8px 0 3px;">'+avatarDashHtml(emp)+
               '<h2 style="font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0;color:#FFFFFF;">Halo, '+escapeHtml(emp.name)+'!</h2></div>'+
@@ -6183,13 +6266,14 @@ function workedHours(att, isToday){
 }
 function reportStatsFor(emp, ym){
   var sum = getMonthSummary(emp.id, ym);
-  var today = todayISO(), n = daysInMonth(ym), hours = 0, daysWorked = 0, perDay = [];
+  var act = attendanceDayFor(emp.id).iso, n = daysInMonth(ym), hours = 0, daysWorked = 0, perDay = [];
   for(var d=1; d<=n; d++){
     var m = sum.days[d-1];
     var iso = ym+'-'+pad2(d);
-    var h = workedHours(m && m.att, iso===today);
+    var h = workedHours(m && m.att, iso===act);
     if(h>0){ hours += h; daysWorked++; }
-    perDay.push({d:d, status:m ? m.status : 'unset', hours:h});
+    var tg = shiftTargetMin(m && m.sched);
+    perDay.push({d:d, status:m ? m.status : 'unset', hours:h, target: m && m.sched && m.sched.type==='kerja' ? tg/60 : (h>0 ? tg/60 : 0), ot:shiftOtMin(tg)/60});
   }
   var ot = 0;
   (DB.overtimeRequests||[]).forEach(function(r){
@@ -6239,7 +6323,14 @@ function rpDailyChart(days, valueOf, maxVal, colorOf, unit, targetVal){
     var y = H-padB - f*(H-padB-10);
     out += '<line x1="'+padL+'" x2="'+W+'" y1="'+y+'" y2="'+y+'" class="rp-grid"/><text x="'+(padL-6)+'" y="'+(y+3.5)+'" text-anchor="end" class="rp-axis">'+fmtNum(maxVal*f, 0)+'</text>';
   });
-  if(targetVal){
+  if(typeof targetVal==='function'){
+    /* target berbeda tiap hari (mengikuti jadwal): garis pendek di atas tiap tanggal */
+    days.forEach(function(dd, i){
+      var tv = targetVal(dd); if(!tv) return;
+      var yy = (H-padB - Math.min(tv, maxVal)/maxVal*(H-padB-10)).toFixed(1);
+      out += '<line x1="'+(padL+i*bw+1).toFixed(1)+'" x2="'+(padL+(i+1)*bw-1).toFixed(1)+'" y1="'+yy+'" y2="'+yy+'" class="rp-target"/>';
+    });
+  } else if(targetVal){
     var ty = H-padB - targetVal/maxVal*(H-padB-10);
     out += '<line x1="'+padL+'" x2="'+W+'" y1="'+ty+'" y2="'+ty+'" class="rp-target"/><text x="'+W+'" y="'+(ty-4)+'" text-anchor="end" class="rp-axis">target '+targetVal+' jam</text>';
   }
@@ -6286,9 +6377,9 @@ function renderReportPage(){
   var charts = '';
   if(selEmp){
     var r = shown[0];
-    charts += '<div class="card"><div class="card-title">Jam Kerja Harian &mdash; '+escapeHtml(r.emp.name)+'</div><div class="card-sub">'+monthLabel(ym)+' &middot; rata-rata '+fmtNum(r.avgHours,1)+' jam/hari kerja. Garis putus-putus = target 8 jam.</div>'+
-      rpDailyChart(r.perDay, function(x){ return x.hours; }, 12, function(x){ return x.status==='telat' ? 'rp-b-telat' : (x.hours>=9 ? 'rp-b-ot' : 'rp-b-ok'); }, 'jam', 8)+
-      '<div class="rp-legend"><span><i class="rp-hadir"></i>Tepat waktu</span><span><i class="rp-telat"></i>Telat</span><span><i class="rp-ot"></i>9 jam+ (lembur)</span></div></div>';
+    charts += '<div class="card"><div class="card-title">Jam Kerja Harian &mdash; '+escapeHtml(r.emp.name)+'</div><div class="card-sub">'+monthLabel(ym)+' &middot; rata-rata '+fmtNum(r.avgHours,1)+' jam/hari kerja. Garis putus-putus = target sesuai jadwal shift.</div>'+
+      rpDailyChart(r.perDay, function(x){ return x.hours; }, 12, function(x){ return x.status==='telat' ? 'rp-b-telat' : (x.hours>=x.ot ? 'rp-b-ot' : 'rp-b-ok'); }, 'jam', function(x){ return x.target; })+
+      '<div class="rp-legend"><span><i class="rp-hadir"></i>Tepat waktu</span><span><i class="rp-telat"></i>Telat</span><span><i class="rp-ot"></i>Lembur</span></div></div>';
     charts += '<div class="card"><div class="card-title">Ringkasan Bulan Ini</div>'+rpStackedChart([r])+
       '<div class="muted" style="font-size:12.5px;margin-top:8px;">Hadir / Telat / Alpha &middot; Cuti: '+r.cuti+' hari &middot; Total telat '+r.lateMin+' menit</div></div>';
   } else {
@@ -7461,13 +7552,13 @@ function renderDashboardHeader(emp, includeKpi){
   '<div class="dash-status-pill'+(hasIn?' done':'')+'">'+
     '<div class="dash-status-icon">'+(hasIn?iconSvg('calendarCheck',18):iconSvg('clock',18))+'</div>'+
     '<div><div class="dash-status-label">Masuk</div><div class="dash-status-value">'+(hasIn?m.att.checkIn:'&mdash;')+'</div>'+
-    '<div class="dash-status-date">'+formatDateID(t.iso)+(t.prev ? ' &middot; shift malam' : '')+'</div></div>'+
+    '<div class="dash-status-date">'+formatDateID(t.iso)+shiftDayNote(t)+'</div></div>'+
   '</div>';
   var pulangPill = ''+
   '<div class="dash-status-pill'+(hasOut?' done':'')+'">'+
     '<div class="dash-status-icon">'+(hasOut?iconSvg('calendarCheck',18):iconSvg('clock',18))+'</div>'+
     '<div><div class="dash-status-label">Pulang</div><div class="dash-status-value">'+(hasOut?m.att.checkOut:'&mdash;')+'</div>'+
-    '<div class="dash-status-date">'+formatDateID(t.iso)+(t.prev ? ' &middot; shift malam' : '')+'</div></div>'+
+    '<div class="dash-status-date">'+formatDateID(t.iso)+shiftDayNote(t)+'</div></div>'+
   '</div>';
   var statusRow = '<div class="dash-status-row">'+masukPill+pulangPill+'</div>';
 
@@ -7492,17 +7583,15 @@ function renderDashboardHeader(emp, includeKpi){
 }
 
 /* ---------- Durasi kerja berjalan (sejak absen masuk) ---------- */
+/* Target jam kerja = durasi shift di jadwal (5 jam -> 5 jam, 08:00-17:00 -> 9 jam).
+   8 jam hanya cadangan bila hari itu tidak punya jadwal kerja. */
 var WORK_TARGET_MIN = 8*60, WORK_OT_MIN = 9*60;
-/* target jam kerja mengikuti durasi shift: shift pendek (mis. 09:00-13:00) = 4 jam, bukan 8 jam.
-   Shift >= 8 jam tetap bertarget 8 jam (istirahat 1 jam). Lembur dihitung 1 jam setelah target. */
 function shiftTargetMin(sched){
-  if(sched && sched.type==='kerja' && sched.start && sched.end){
-    var a = hmToMin(sched.start), b = hmToMin(sched.end);
-    if(a!==null && b!==null){ var d = b - a; if(d <= 0) d += 1440; if(d >= 60 && d < WORK_TARGET_MIN) return d; }
-  }
-  return WORK_TARGET_MIN;
+  var sp = schedSpan(sched), d = sp ? sp.end - sp.start : 0;
+  return d >= 30 && d <= 16*60 ? d : WORK_TARGET_MIN;
 }
-function shiftOtMin(target){ return (target || WORK_TARGET_MIN) + (WORK_OT_MIN - WORK_TARGET_MIN); }
+/* lembur: 1 jam setelah target; shift 8 jam ke atas mulai jam ke-9, atau langsung setelah durasi shift bila lebih panjang */
+function shiftOtMin(target){ target = target || WORK_TARGET_MIN; return target <= WORK_TARGET_MIN ? target + (WORK_OT_MIN - WORK_TARGET_MIN) : Math.max(target, WORK_OT_MIN); }
 function targetMinFor(empId, iso){
   var p = String(iso||'').split('-'); if(p.length<3 || !empId) return WORK_TARGET_MIN;
   return shiftTargetMin(((DB.schedules[p[0]+'-'+p[1]]||{})[empId]||{})[parseInt(p[2],10)]);
@@ -7537,18 +7626,18 @@ function workStatusEffective(uid){
   if(!uid || String(uid).indexOf('g:')===0) return null;
   var today = todayISO();
   var s = (DB.workStatus||{})[uid];
-  var att = null, shiftIso = today;
+  var att = null, shiftIso = today, sched = null;
   if(uid!=='hr' && typeof getEmployee==='function' && getEmployee(uid)){
     var tp = attendanceDayFor(uid);      /* shift malam: status kerja tidak hilang saat 00:00 */
     var md = getMatchDay(uid, tp.ym, tp.day);
-    att = md && md.att; shiftIso = tp.iso;
+    att = md && md.att; sched = md && md.sched; shiftIso = tp.iso;
   }
-  var sameDay = s && (s.date===today || s.date===shiftIso);
+  var sameDay = s && (s.date===shiftIso || (s.date===today && Date.now() - (Date.parse(s.at)||0) < 12*3600000));
   if(sameDay && s.k==='off') return null;
   if(sameDay && workStatusMeta(s.k)){
     if(att && att.checkOut && s.at){
-      var d = new Date(s.at), atHm = pad2(d.getHours())+':'+pad2(d.getMinutes());
-      if(atHm <= att.checkOut) return null;
+      /* dibandingkan dengan waktu lengkap, bukan jam saja: status 23:30 tetap berakhir saat absen pulang 07:00 */
+      if(Date.parse(s.at) < attOutMs(shiftIso, att, sched) + 60000) return null;
     }
     return workStatusMeta(s.k);
   }
@@ -7656,7 +7745,7 @@ function renderTodayCheckinCard(empId){
   var hasIn = m.att && m.att.checkIn;
   var hasOut = m.att && m.att.checkOut;
   var actionHtml;
-  if(!isWorkDay){
+  if(!isWorkDay && !hasIn){
     actionHtml = '<span class="muted" style="font-size:13px;">Hari ini bukan jadwal kerja.</span>';
   } else if(!hasIn){
     actionHtml = '<button class="btn btn-primary" data-action="nav" data-view="checkin">Absen Masuk Sekarang</button>';
@@ -7667,7 +7756,7 @@ function renderTodayCheckinCard(empId){
   }
   return ''+
   '<div class="card">'+
-    '<div class="card-title">'+(t.prev ? 'Shift Malam Berlangsung' : 'Jadwal Hari Ini')+' &mdash; '+formatDateID(t.iso)+'</div>'+
+    '<div class="card-title">'+shiftDayTitle(t, 'Jadwal Hari Ini')+' &mdash; '+formatDateID(t.iso)+'</div>'+
     '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">'+
       '<div>'+
         '<div style="font-size:20px;font-weight:700;">'+schedTxt+'</div>'+
@@ -7771,11 +7860,16 @@ function renderStaffAttendance(){
 }
 
 /* ---------------------------- RENDER: ABSEN (CHECK-IN/OUT) ---------------------------- */
+/* hari absen untuk halaman Absen: sama dengan attendanceDayFor, kecuali karyawan memilih mulai shift hari ini */
+function checkinDayFor(empId, now){
+  var d = attendanceDayFor(empId, now), c = attDayParts(now || new Date());
+  return (d.prev && CHECKIN_DRAFT.newShift===c.iso) ? c : d;
+}
 function renderCheckinPage(){
   var empId = SESSION.empId;
   var now = new Date();
   /* hari absen aktif: setelah 00:00, shift malam yang belum absen pulang tetap memakai tanggal mulainya */
-  var aDay = attendanceDayFor(empId, now);
+  var aDay = checkinDayFor(empId, now);
   var ym = aDay.ym;
   var day = aDay.day;
   var att = (DB.attendance[ym] && DB.attendance[ym][empId] && DB.attendance[ym][empId][day]) || null;
@@ -7815,8 +7909,8 @@ function renderCheckinPage(){
 
   var summaryCard = ''+
   '<div class="card">'+
-    '<div class="card-title">'+(aDay.prev ? 'Absensi Shift Malam (berjalan)' : 'Absensi Hari Ini')+'</div>'+
-    '<div class="card-sub">'+formatDateID(aDay.iso)+(aDay.prev ? ' &middot; shift dimulai kemarin; absen pulang tetap dicatat di tanggal mulai shift' : '')+'</div>'+
+    '<div class="card-title">'+(aDay.prev && !aDay.done ? 'Absensi Shift Malam (berjalan)' : shiftDayTitle(aDay, 'Absensi Hari Ini'))+'</div>'+
+    '<div class="card-sub">'+formatDateID(aDay.iso)+(aDay.prev && !aDay.done ? ' &middot; shift dimulai kemarin; absen pulang tetap dicatat di tanggal mulai shift' : (aDay.next && !aDay.done ? ' &middot; datang lebih awal; absen dicatat di tanggal shift' : ''))+'</div>'+
     '<div class="grid grid-2">'+
       '<div class="stat-card"><div class="label">Jam Masuk</div><div class="value" style="font-size:20px;">'+(hasIn?att.checkIn:'&mdash;')+'</div>'+(hasIn&&att.checkInHasPhoto?'<div class="sub">Foto &amp; lokasi tersimpan</div>':'')+'</div>'+
       '<div class="stat-card"><div class="label">Jam Pulang</div><div class="value" style="font-size:20px;">'+(hasOut?att.checkOut:'&mdash;')+'</div>'+(hasOut&&att.checkOutHasPhoto?'<div class="sub">Foto &amp; lokasi tersimpan</div>':'')+'</div>'+
@@ -7831,7 +7925,12 @@ function renderCheckinPage(){
     actionCard = renderCheckinActionCard('out', 'Absen Pulang', locText, geoMatchHtml);
   } else {
     stopCameraStream();
-    actionCard = '<div class="card"><div class="empty-state">Absen hari ini sudah lengkap. Sampai jumpa besok!</div></div>';
+    actionCard = '<div class="card"><div class="empty-state">'+(aDay.prev ? 'Absen shift '+formatDateID(aDay.iso)+' sudah lengkap. Selamat beristirahat!' : 'Absen hari ini sudah lengkap. Sampai jumpa besok!')+'</div></div>';
+  }
+  /* jalan keluar: mulai absen tanggal hari ini walau shift kemarin masih tampil */
+  if(aDay.prev && (aDay.done || aDay.over)){
+    actionCard += '<div class="card" style="text-align:center;"><div class="card-sub" style="margin:0 0 10px;">'+(aDay.done ? 'Sudah mau mulai shift berikutnya?' : 'Lupa absen pulang shift kemarin dan mau mulai shift hari ini?')+'</div>'+
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="ck-new-shift">Absen Masuk untuk Hari Ini</button></div>';
   }
 
   return summaryCard + actionCard;
@@ -9655,7 +9754,7 @@ function renderOvertimeRequestPage(){
   '<div class="card">'+
     '<div class="card-title">Ajukan Lembur</div>'+
     '<div class="card-sub">'+((SESSION.role==='hod'||!myDepartmentHasHod(empId)) ? 'Pengajuan Anda langsung diteruskan ke HR untuk persetujuan final.' : 'Pengajuan diproses 2 tahap: disetujui HOD dulu, lalu persetujuan final dari HR.')+'</div>'+
-    '<div class="form-group"><label>Tanggal</label><input type="date" id="ot_date"></div>'+
+    '<div class="form-group"><label>Tanggal</label><input type="date" id="ot_date" value="'+(SESSION.empId ? shiftDayISO(SESSION.empId) : '')+'"></div>'+
     '<div class="form-row">'+
       '<div class="form-group"><label>Jam Mulai</label><input type="time" id="ot_start"></div>'+
       '<div class="form-group"><label>Jam Akhir</label><input type="time" id="ot_end"></div>'+
@@ -9978,7 +10077,7 @@ function renderLangCard(){
       '<button class="btn '+(l==='en'?'btn-primary':'btn-secondary')+'" data-action="set-lang" data-lang="en">🇬🇧 English</button>'+
     '</div></div>';
 }
-/*I18N-EN*/var I18N_EN = {"&#8682; Import Spreadsheet": "⇪ Import Spreadsheet", "(tidak ada)": "(none)", "+ Baru": "+ New", "+ Tambah / Tugaskan Tugas": "+ Add / Assign Task", "+ Tambah Aset": "+ Add Asset", "+ Tambah Departemen Baru": "+ Add New Department", "+ Tambah Jabatan": "+ Add Position", "+ Tambah Jurnal": "+ Add Journal", "+ Tambah Karyawan": "+ Add Employee", "+ Tambah Properti Baru": "+ Add New Property", "+ Tambah SOP / Peraturan": "+ Add SOP / Rule", "+ Tambah Tugas": "+ Add Task", ", login, lalu ketuk": ", log in, then tap", ", pukul": ", at", "- Akun -": "- Account -", "- Lewati -": "- Skip -", "1. Kartu ini adalah identitas resmi": "1. This card is the official ID of", "11 digit": "11 digits", "13 digit": "13 digits", "2. Tinjau Pengajuan Cuti": "2. Review Leave Requests", "2. Wajib dikenakan selama jam kerja di": "2. Must be worn during working hours at", "3. Kartu tidak dapat dipindahtangankan.": "3. This card is non-transferable.", "3. Lihat & Unduh Slip Gaji": "3. View & Download Payslip", "4. Jika menemukan kartu ini, mohon": "4. If found, please", "4. Kelola Data Karyawan": "4. Manage Employee Data", "5. Tinjau KPI": "5. Review KPIs", "9 jam+ (lembur)": "9+ hours (overtime)", "AI menyusun…": "AI is drafting…", "Absen": "Attendance", "Absen Masuk": "Clock In", "Absen Masuk Sekarang": "Clock In Now", "Absen Pulang": "Clock Out", "Absen Pulang Sekarang": "Clock Out Now", "Absen di luar jangkauan": "Clocked in out of range", "Absen di luar radius lokasi kantor atau tanpa GPS.": "Clocked in outside the office radius or without GPS.", "Absen hari ini sudah lengkap. Sampai jumpa besok!": "Today's attendance is complete. See you tomorrow!", "Absen tepat waktu, catat tugasmu, dan pantau semuanya di satu tempat.": "Clock in on time, log your tasks, and track everything in one place.", "Absensi": "Attendance", "Absensi & Pencocokan": "Attendance & Matching", "Absensi & Pencocokan Jadwal": "Attendance & Schedule Matching", "Absensi Hari Ini": "Today's Attendance", "Absensi Saya": "My Attendance", "Absensi Tim": "Team Attendance", "Absensi disimpan.": "Attendance saved.", "Ada data yang salah? Hubungi HR.": "Something wrong? Contact HR.", "Ada versi baru — perbarui sekarang": "New version available — update now", "Agenda & Kalender": "Agenda & Calendar", "Agenda Google dimuat ulang.": "Google agenda reloaded.", "Agenda dihapus.": "Agenda deleted.", "Agenda disimpan.": "Agenda saved.", "Ajukan": "Submit", "Ajukan Cuti / Izin": "Request Leave / Permit", "Ajukan Jadwal Departemen ke HR": "Submit Department Schedule to HR", "Ajukan Lembur": "Request Overtime", "Ajukan Semua Departemen Saya": "Submit All My Departments", "Ajukan ke HR": "Submit to HR", "Akan Datang": "Upcoming", "Akses HR": "HR Access", "Akses tambahan": "Extra access", "Aksi": "Actions", "Aktif": "Active", "Aktif untuk semua akun": "On for all accounts", "Aktifkan Notifikasi Perangkat": "Enable Device Notifications", "Aktifkan semua notifikasi": "Enable all notifications", "Aktivitas": "Activity", "Aktivitas Saya": "My Activity", "Aktivitas Selaras Board karyawan": "Employee Selaras Board activity", "Akun": "Account", "Akun Google & Email": "Google Account & Email", "Akun Google tersambung ✓": "Google account linked ✓", "Akun HR": "HR Account", "Akun HR Tambahan": "Additional HR Accounts", "Akun HR dihapus.": "HR account deleted.", "Akun HR diperbarui.": "HR account updated.", "Akun HR ditambahkan.": "HR account added.", "Akun Saya": "My Account", "Akun dan lawan akun tidak boleh sama.": "Account and counter-account must differ.", "Akun ditambahkan.": "Account added.", "Akun ini telah dikeluarkan dari perangkat ini. Silakan login kembali.": "This account was signed out from this device. Please sign in again.", "Alamat": "Address", "Alamat / Keterangan": "Address / Notes", "Alpha": "Absent", "Ambil Foto": "Take Photo", "Ambil Ulang": "Retake", "Ambil foto selfie dulu.": "Take a selfie first.", "Anda": "You", "Anda belum ditunjuk sebagai HOD departemen mana pun.": "You have not been assigned as HOD of any department.", "Anda dikeluarkan dari perangkat ini.": "You were signed out from this device.", "Anggota": "Members", "Apa yang dikerjakan": "What was done", "Aplikasi": "App", "Aplikasi ABC Selaras": "ABC Selaras App", "Aplikasi ini diproduksi dan dikembangkan oleh": "This app is produced and developed by", "Arah": "Direction", "Artikel": "Articles", "Artikel ABC": "ABC Articles", "Artikel ABC Hospitality": "ABC Hospitality Articles", "Artikel dengan link ini sudah ada.": "An article with this link already exists.", "Artikel dihapus.": "Article deleted.", "Artikel disimpan.": "Article saved.", "Aset": "Assets", "Aset Inventaris": "Inventory Assets", "Aset Inventaris (lihat)": "Inventory Assets (view)", "Aset dihapus.": "Asset deleted.", "Asisten AI": "AI Assistant", "Asisten AI (Gemini)": "AI Assistant (Gemini)", "Asisten Selaras": "Selaras Assistant", "Atasan langsung": "Direct supervisor", "Atur / Edit Jadwal": "Set / Edit Schedule", "Atur Jadwal Tim": "Set Team Schedule", "Aturan BPJS & Potongan Keterlambatan": "BPJS & Late Deduction Rules", "Aturan penggajian disimpan.": "Payroll rules saved.", "Audit / Cek Fisik": "Audit / Physical Check", "BPJS Kes.": "BPJS Health", "BPJS Kesehatan": "BPJS Health", "BPJS Kesehatan (% dari Gaji Pokok)": "BPJS Health (% of Base Salary)", "BPJS Ketenagakerjaan": "BPJS Employment", "BPJS Ketenagakerjaan (% dari Gaji Pokok)": "BPJS Employment (% of Base Salary)", "BPJS TK": "BPJS Employment", "Baca Kebijakan Privasi": "Read Privacy Policy", "Baca Ketentuan Layanan": "Read Terms of Service", "Bagaimana cara absen masuk?": "How do I clock in?", "Bagaimana cara absen pulang?": "How do I clock out?", "Bagaimana cara mengajukan lembur?": "How do I request overtime?", "Bagaimana izin tidak masuk kerja (cuti / sakit / izin)?": "How do I take time off (leave / sick / permit)?", "Bagaimana melihat dan mengunduh slip gaji?": "How do I view and download my payslip?", "Bagaimana melihat jadwal kerja saya?": "How do I see my work schedule?", "Bagaimana memakai Asisten AI?": "How do I use the AI Assistant?", "Bagaimana memakai Selaras Board?": "How do I use Selaras Board?", "Bagaimana memasang atau memperbarui aplikasi?": "How do I install or update the app?", "Bagaimana menambah karyawan atau memberi akses HR?": "How do I add employees or grant HR access?", "Bagaimana mengajukan lembur?": "How do I request overtime?", "Bagaimana mengatur jadwal tim?": "How do I set the team schedule?", "Bagaimana mengganti foto profil dan email?": "How do I change my profile photo and email?", "Bagaimana menyetujui cuti / lembur tim?": "How do I approve team leave / overtime?", "Bagaimana menyetujui jadwal, cuti, dan lembur?": "How do I approve schedules, leave and overtime?", "Bagikan": "Share", "Bahasa": "Language", "Bahasa / Language": "Language / Bahasa", "Balas": "Reply", "Banner dihapus.": "Banner deleted.", "Banner disimpan.": "Banner saved.", "Banner hanya tampil di tampilan HP / aplikasi.": "Banners only appear on phones / the app.", "Barang Diterima": "Goods Received", "Baris Jurnal (total debit harus sama dengan kredit)": "Journal Lines (total debit must equal credit)", "Batal": "Cancel", "Batalkan": "Cancel", "Batas Maksimum Potongan Telat per Bulan (Rp, kosongkan/0 = tanpa batas)": "Monthly Late Deduction Cap (Rp, blank/0 = no cap)", "Batas pemakaian / akun / hari": "Usage limit / account / day", "Beban": "Expenses", "Belakang": "Back", "Belum Diajukan": "Not Submitted", "Belum Diatur": "Not Set", "Belum Diisi": "Not Filled", "Belum ada": "None yet", "Belum ada HOD": "No HOD yet", "Belum ada HOD yang ditunjuk.": "No HOD assigned yet.", "Belum ada KPI yang diajukan.": "No KPIs submitted yet.", "Belum ada SOP atau peraturan.": "No SOPs or rules yet.", "Belum ada SOP atau peraturan. Tambahkan lewat form di atas.": "No SOPs or rules yet. Add one using the form above.", "Belum ada aktivitas tercatat.": "No activity recorded yet.", "Belum ada akun HR tambahan.": "No additional HR accounts yet.", "Belum ada anggota.": "No members yet.", "Belum ada artikel.": "No articles yet.", "Belum ada aset. Klik": "No assets yet. Click", "Belum ada banner yang ditampilkan.": "No banners displayed yet.", "Belum ada banner.": "No banners yet.", "Belum ada catatan jam bulan ini.": "No hours logged this month.", "Belum ada catatan perangkat.": "No devices recorded yet.", "Belum ada data absensi bulan ini.": "No attendance data this month.", "Belum ada data bulan ini.": "No data this month.", "Belum ada data karyawan.": "No employee data yet.", "Belum ada data untuk grafik.": "No data for charts yet.", "Belum ada data.": "No data yet.", "Belum ada departemen lain dengan karyawan aktif.": "No other departments with active employees.", "Belum ada grafik untuk diunduh.": "No charts to download yet.", "Belum ada indikator.": "No indicators yet.", "Belum ada jadwal yang diajukan.": "No schedules submitted yet.", "Belum ada karyawan aktif.": "No active employees yet.", "Belum ada karyawan dengan akses HR.": "No employees with HR access yet.", "Belum ada karyawan.": "No employees yet.", "Belum ada kategori.": "No categories yet.", "Belum ada pengajuan cuti.": "No leave requests yet.", "Belum ada pengajuan lembur.": "No overtime requests yet.", "Belum ada pengajuan.": "No requests yet.", "Belum ada pengumuman.": "No announcements yet.", "Belum ada percakapan.": "No conversations yet.", "Belum ada project aktif untuk dicatat jamnya.": "No active projects to log hours for.", "Belum ada riwayat KPI.": "No KPI history yet.", "Belum ada riwayat.": "No history yet.", "Belum ada staf yang mengisi KPI bulan ini.": "No staff have filled in KPIs this month.", "Belum ada staff di departemen ini.": "No staff in this department yet.", "Belum ada struktur.": "No structure yet.", "Belum ada tugas di Selaras Board.": "No tasks on Selaras Board yet.", "Belum diajukan": "Not submitted", "Belum diatur": "Not set", "Belum dibaca": "Unread", "Belum diisi": "Not filled", "Belum terverifikasi": "Not verified", "Beralih ke Mode Karyawan": "Switch to Employee Mode", "Berapa sisa cuti saya?": "How much leave do I have left?", "Beri Akses HR": "Grant HR Access", "Beri bintang": "Star", "Berkas tidak ditemukan.": "File not found.", "Berlaku untuk": "Applies to", "Berlangsung": "Ongoing", "Besar": "Large", "Bintang": "Starred", "Bintang dihapus.": "Star removed.", "Biru": "Blue", "Board Saya": "My Board", "Board tugas, project & timesheet, agenda, rekap kerja": "Task board, projects & timesheets, agenda, work recap", "Bobot": "Weight", "Browser/perangkat ini tidak mendukung notifikasi.": "This browser/device does not support notifications.", "Buat / Lihat PO": "Create / View PO", "Buat Jurnal": "Create Journal", "Buat Pengumuman": "Create Announcement", "Buat grup baru": "Create new group", "Buat ringkasan": "Generate summary", "Buka": "Open", "Buka ABC Selaras dari": "Open ABC Selaras from", "Buka Dashboard Accounting": "Open Accounting Dashboard", "Buka Dashboard Sales": "Open Sales Dashboard", "Buka File": "Open File", "Buka Pantauan": "Open Monitoring", "Buka Profil": "Open Profile", "Buka Selaras Board": "Open Selaras Board", "Buka abchospitality.co.id": "Open abchospitality.co.id", "Buka abchospitality.co.id/article": "Open abchospitality.co.id/article", "Buka di Board": "Open in Board", "Buka di Google": "Open in Google", "Buka di Google Maps": "Open in Google Maps", "Buka halaman di aplikasi": "Open an app page", "Buka halaman saat diklik": "Page opened on click", "Buka link / website": "Open a link / website", "Bukti": "Proof", "Bukti Absensi": "Attendance Proof", "Bulan": "Month", "Bulan berjalan": "Current month", "Cabut": "Revoke", "Cari SOP / peraturan...": "Search SOPs / rules...", "Cari kode, nama, serial, pemegang...": "Search code, name, serial, holder...", "Cari nama atau grup...": "Search name or group...", "Cari nama staf…": "Search staff name…", "Cari nama...": "Search name...", "Cari nama…": "Search name…", "Cari tugas atau nama...": "Search task or name...", "Catat Kegiatan": "Log Activity", "Catatan": "Notes", "Catatan (opsional)": "Notes (optional)", "Catatan Pekerjaan:": "Work Notes:", "Catatan dihapus.": "Note deleted.", "Catatan perubahan": "Change notes", "Cetak": "Print", "Cetak Label QR": "Print QR Labels", "Cetak tidak didukung di perangkat ini.": "Printing is not supported on this device.", "Cetak tidak didukung di perangkat ini. Gunakan Unduh PNG.": "Printing is not supported on this device. Use Download PNG.", "Chat bersama beberapa orang sekaligus": "Chat with several people at once", "Chat diarsipkan. Pesan baru tidak akan mengeluarkannya dari arsip.": "Chat archived. New messages won't unarchive it.", "Chat dihapus.": "Chat deleted.", "Chat dikeluarkan dari arsip.": "Chat unarchived.", "Chat dilepas dari sematan.": "Chat unpinned.", "Chat disematkan di atas.": "Chat pinned to top.", "Coba Lagi": "Try Again", "Coba Sekarang": "Try Now", "Contoh:": "Example:", "Contoh: 2.5": "Example: 2.5", "Contoh: Besok briefing jam 08.00 di lobby Padi Heritage.": "Example: Briefing tomorrow at 08.00 in the Padi Heritage lobby.", "Contoh: Jangan lupa absen tepat waktu ya": "Example: Don't forget to clock in on time", "Contoh: Selamat Datang di ABC Selaras": "Example: Welcome to ABC Selaras", "Contoh: Siapkan konten Instagram minggu ini": "Example: Prepare this week's Instagram content", "Cuti": "Leave", "Cuti & Izin": "Leave & Permits", "Cuti / Libur": "Leave / Day Off", "Cuti Tahunan": "Annual Leave", "Daftar Akun": "Account List", "Daftar Banner": "Banner List", "Dana Masuk": "Funds In", "Dari": "From", "Dari URL": "From URL", "Dashboard Accounting": "Accounting Dashboard", "Data Karyawan": "Employee Data", "Data Kepegawaian": "Employment Data", "Data Pribadi": "Personal Data", "Data berhasil diimpor.": "Data imported successfully.", "Data diekspor.": "Data exported.", "Data direset ke data contoh.": "Data reset to sample data.", "Data karyawan disimpan.": "Employee data saved.", "Data karyawan tidak ditemukan.": "Employee data not found.", "Data tidak ditemukan.": "Data not found.", "Depan": "Front", "Departemen": "Department", "Departemen Jam Fleksibel": "Flexible-Hours Departments", "Departemen ditambahkan.": "Department added.", "Departemen itu sudah ada.": "That department already exists.", "Departemen:": "Department:", "Deskripsi": "Description", "Detail / Slip": "Details / Slip", "Detail Karyawan:": "Employee Details:", "Diarsipkan": "Archived", "Dibaca staf": "Read by staff", "Dibagikan ke": "Shared with", "Dibayar / diterima lewat": "Paid / received via", "Dibuka di browser — tekan lama lalu pilih Simpan/Unduh.": "Opened in browser — long-press then choose Save/Download.", "Diisi oleh": "Filled by", "Dijeda": "Paused", "Dikeluarkan": "Signed out", "Disembunyikan": "Hidden", "Disetujui": "Approved", "Disetujui & diterbitkan.": "Approved & published.", "Disetujui, diteruskan ke HR untuk persetujuan final.": "Approved, forwarded to HR for final approval.", "Ditandai sudah dibaca.": "Marked as read.", "Ditarik": "Withdrawn", "Ditolak": "Rejected", "Ditolak. HOD diberi tahu.": "Rejected. HOD notified.", "Ditugaskan ke": "Assigned to", "Diurutkan dari yang terbanyak": "Sorted from highest", "Dokumen / berkas": "Document / file", "Dokumen dibuat otomatis oleh Sistem HR.": "Document generated automatically by the HR System.", "Dokumen dihapus.": "Document deleted.", "Durasi": "Duration", "Durasi harus antara 0,25 dan 24 jam.": "Duration must be between 0.25 and 24 hours.", "Edit Artikel": "Edit Article", "Edit Karyawan": "Edit Employee", "Edit Pekerjaan": "Edit Work", "Email (untuk notifikasi email, opsional)": "Email (for email notifications, optional)", "Email belum diisi": "No email yet", "Email belum terdaftar. Hubungi HR untuk menambahkan email.": "No email registered. Contact HR to add one.", "Email disimpan.": "Email saved.", "Email disimpan. Mengirim kode verifikasi...": "Email saved. Sending verification code...", "Email itu sudah dipakai karyawan lain.": "That email is already used by another employee.", "Email terverifikasi": "Email verified", "Email terverifikasi ✓ Notifikasi email aktif.": "Email verified ✓ Email notifications on.", "Emas": "Gold", "Est. Potongan": "Est. Deduction", "Estimasi Potongan Telat": "Estimated Late Deduction", "Estimasi Total THP": "Estimated Total THP", "Estimasi bulan ini": "This month's estimate", "File bukan paket dokumen ABC Selaras yang valid.": "File is not a valid ABC Selaras document package.", "File harus berupa gambar.": "File must be an image.", "File terlalu besar (maks. 10 MB).": "File too large (max. 10 MB).", "File tidak ditemukan.": "File not found.", "Fitur diblokir": "Feature blocked", "Format email tidak valid.": "Invalid email format.", "Format file tidak dikenali.": "Unrecognized file format.", "Format kolom:": "Column format:", "Foto": "Photo", "Foto dihapus.": "Photo deleted.", "Foto gagal diunggah, data tetap disimpan.": "Photo upload failed, data still saved.", "Foto grup diperbarui.": "Group photo updated.", "Foto profil dihapus.": "Profile photo removed.", "Foto profil diperbarui.": "Profile photo updated.", "Foto siap dikirim": "Photo ready to send", "Foto tidak ditemukan.": "Photo not found.", "Gagal membaca berkas.": "Failed to read file.", "Gagal membaca file JSON.": "Failed to read JSON file.", "Gagal membaca file. Pastikan formatnya sesuai template.": "Failed to read file. Make sure it matches the template.", "Gagal membuat file .ics.": "Failed to create .ics file.", "Gagal membuat gambar (perlu koneksi internet).": "Failed to create image (internet required).", "Gagal membuat gambar grafik.": "Failed to create chart image.", "Gagal membuat gambar.": "Failed to create image.", "Gagal membuat template.": "Failed to create template.", "Gagal membuka berkas.": "Failed to open file.", "Gagal membuka file.": "Failed to open file.", "Gagal memproses foto.": "Failed to process photo.", "Gagal memproses gambar.": "Failed to process image.", "Gagal memproses/mengunggah lampiran.": "Failed to process/upload attachment.", "Gagal memuat lampiran.": "Failed to load attachment.", "Gagal menerapkan paket. Coba lagi.": "Failed to apply package. Try again.", "Gagal mengaktifkan notifikasi perangkat.": "Failed to enable device notifications.", "Gagal mengambil foto, coba lagi.": "Failed to take photo, try again.", "Gagal menghapus pesan.": "Failed to delete message.", "Gagal menghubungkan Google. Coba lagi.": "Failed to connect Google. Try again.", "Gagal mengirim absen, coba lagi.": "Failed to submit attendance, try again.", "Gagal mengirim tugas.": "Failed to send task.", "Gagal mengirim, coba lagi.": "Failed to send, try again.", "Gagal mengunduh grafik.": "Failed to download chart.", "Gagal mengunggah file.": "Failed to upload file.", "Gagal mengunggah foto grup.": "Failed to upload group photo.", "Gagal mengunggah foto profil.": "Failed to upload profile photo.", "Gagal mengunggah foto.": "Failed to upload photo.", "Gagal mengunggah gambar banner.": "Failed to upload banner image.", "Gagal mengunggah gambar.": "Failed to upload image.", "Gagal menyalin.": "Failed to copy.", "Gagal menyimpan data.": "Failed to save data.", "Gagal menyimpan media.": "Failed to save media.", "Gagal menyimpan tugas. Coba lagi.": "Failed to save task. Try again.", "Gaji & Tunjangan": "Salary & Allowances", "Gaji Pokok": "Base Salary", "Galeri foto & video": "Photo & video gallery", "Gambar": "Image", "Gambar Layar Memuat": "Loading Screen Image", "Gambar baru (PNG/JPG, maks. 2MB)": "New image (PNG/JPG, max 2MB)", "Gambar disisipkan.": "Image inserted.", "Gambar penuh layar": "Full-screen image", "Gambar siap.": "Image ready.", "Ganti Foto": "Change Photo", "Google Kalender": "Google Calendar", "Google Kalender terhubung.": "Google Calendar connected.", "Grafik": "Charts", "Grafik Saya": "My Charts", "Grafik kehadiran & jam kerja pribadi": "Personal attendance & working-hours charts", "Grafik kehadiranmu pada": "Your attendance chart for", "HOD per Departemen": "HOD per Department", "Hadir": "Present", "Hadir %": "Present %", "Hak Akses Staff": "Staff Permissions", "Halaman ini untuk HOD / Manager dan HR.": "This page is for HODs / Managers and HR.", "Halaman tujuan": "Target page", "Halo! Saya Asisten Selaras.": "Hi! I'm the Selaras Assistant.", "Hapus": "Delete", "Hapus Foto": "Remove Photo", "Hapus Foto Profil": "Remove Profile Photo", "Hapus chat": "Delete chat", "Hapus gambar yang sekarang": "Remove current image", "Hapus percakapan": "Delete conversation", "Hapus untuk saya": "Delete for me", "Hapus untuk semua orang": "Delete for everyone", "Harga satuan": "Unit price", "Hari": "Day", "Hari ini": "Today", "Hari ini bukan jadwal kerja.": "Today is not a working day.", "Hubungkan Google Kalender": "Connect Google Calendar", "ID KARYAWAN": "EMPLOYEE ID", "ID Karyawan": "Employee ID", "Ikut BPJS Kesehatan": "Enrolled in BPJS Health", "Ikut BPJS Ketenagakerjaan": "Enrolled in BPJS Employment", "Impor Absensi dari Spreadsheet": "Import Attendance from Spreadsheet", "Impor Aset dari Excel": "Import Assets from Excel", "Impor Data": "Import Data", "Impor Excel": "Import Excel", "Impor Excel ke Board": "Import Excel to Board", "Impor Paket Dokumen": "Import Document Package", "Impor dari Teks (per orang)": "Import from Text (per person)", "Import Spreadsheet ke Selaras Board": "Import Spreadsheet to Selaras Board", "Indikator KPI ditambahkan.": "KPI indicator added.", "Indikator dihapus.": "Indicator deleted.", "Info Karyawan": "Employee Info", "Info grup": "Group info", "Informasi Perusahaan": "Company Information", "Informasi perusahaan disimpan.": "Company information saved.", "Isi & simpan email dulu.": "Enter & save an email first.", "Isi Dana / Top-up": "Add Funds / Top-up", "Isi alamat.": "Enter an address.", "Isi deskripsi dulu.": "Enter a description first.", "Isi dokumen": "Document content", "Isi jam masuk dan jam pulang.": "Enter clock-in and clock-out times.", "Isi judul agenda.": "Enter an agenda title.", "Isi judul artikel.": "Enter the article title.", "Isi judul dan pesan.": "Enter a title and message.", "Isi judul dokumen.": "Enter a document title.", "Isi judul tugas.": "Enter a task title.", "Isi keterangan.": "Enter a description.", "Isi link artikel (diawali https://).": "Enter the article link (starting with https://).", "Isi nama.": "Enter a name.", "Isi password.": "Enter a password.", "Isi tanggal.": "Enter a date.", "Isi target.": "Enter a target.", "Isi username.": "Enter a username.", "Izin": "Permit", "Izin notifikasi ditolak. Aktifkan lewat pengaturan browser kalau berubah pikiran.": "Notification permission denied. Enable it in browser settings if you change your mind.", "Jabatan": "Position", "Jabatan dihapus.": "Position deleted.", "Jadwal": "Schedule", "Jadwal & Absensi": "Schedule & Attendance", "Jadwal Besok": "Tomorrow's Schedule", "Jadwal Hari Ini": "Today's Schedule", "Jadwal Saat Ini": "Current Schedule", "Jadwal Saya": "My Schedule", "Jadwal belum diatur oleh HOD/HR.": "Schedule not yet set by HOD/HR.", "Jadwal departemen diajukan ke HR.": "Department schedule submitted to HR.", "Jadwal diatur oleh HOD. Cocokkan hasil tarikan absensi di sini.": "Schedules are set by the HOD. Match the attendance pull here.", "Jadwal disetujui.": "Schedule approved.", "Jadwal ditolak.": "Schedule rejected.", "Jadwal saya minggu ini": "My schedule this week", "Jadwal tanggal ini diterapkan.": "Schedule for this date applied.", "Jadwal tim diunduh.": "Team schedule downloaded.", "Jam": "Hours", "Jam (WIB)": "Time (WIB)", "Jam Akhir": "End Time", "Jam Masuk": "Clock-In Time", "Jam Masuk–Pulang": "Clock In–Out", "Jam Mulai": "Start Time", "Jam Pulang": "Clock-Out Time", "Jam masuk": "Clock-in time", "Jam selesai harus setelah jam mulai.": "End time must be after start time.", "Jam tersimpan.": "Hours saved.", "Jatah Cuti Tahunan (hari / periode)": "Annual Leave Quota (days / period)", "Jelaskan pekerjaan yang dilembur": "Describe the overtime work", "Jelaskan pengajuan Anda...": "Describe your request...", "Jenis": "Type", "Jenis Kelamin": "Gender", "Judul": "Title", "Judul 1": "Heading 1", "Judul 2": "Heading 2", "Judul 3": "Heading 3", "Judul Agenda": "Agenda Title", "Judul Tugas": "Task Title", "Judul tugas wajib diisi.": "Task title is required.", "Jumat": "Friday", "Jumlah": "Amount", "Jurnal dihapus.": "Journal deleted.", "Jurnal disimpan.": "Journal saved.", "KPI Tim": "Team KPIs", "KPI disetujui.": "KPI approved.", "KPI ditolak.": "KPI rejected.", "KPI rata-rata": "Average KPI", "Kalender": "Calendar", "Kamera (foto)": "Camera (photo)", "Kamera belum siap.": "Camera not ready.", "Kamis": "Thursday", "Kamu belum punya akses ke Aset Inventaris. Minta HOD/HR membukanya di Hak Akses Staff.": "You don't have access to Inventory Assets yet. Ask your HOD/HR to enable it in Staff Permissions.", "Kamu hanya bisa menghapus tugas buatanmu sendiri.": "You can only delete tasks you created.", "Karyawan": "Employees", "Karyawan Aktif": "Active Employees", "Karyawan dengan Akses HR": "Employees with HR Access", "Karyawan dihapus.": "Employee deleted.", "Kategori": "Category", "Kategori ditambahkan.": "Category added.", "Kategori sudah ada.": "Category already exists.", "Kebijakan Privasi": "Privacy Policy", "Kecil": "Small", "Kegiatan dicatat.": "Activity logged.", "Kehadiran per Staf": "Attendance per Staff", "Kelola Data": "Manage Data", "Kelola HOD": "Manage HODs", "Keluar": "Out", "Keluar Grup": "Leave Group", "Keluarkan": "Remove", "Keluarkan semua perangkat": "Sign out all devices", "Keluarkan semua perangkat lain": "Sign out all other devices", "Kembali": "Back", "Kembalikan bawaan": "Restore default", "Kembalikan ke logo bawaan": "Restore default logo", "Kerja": "Work", "Ketentuan": "Terms", "Ketentuan & Privasi": "Terms & Privacy", "Ketentuan Layanan": "Terms of Service", "Keterangan": "Notes", "Keterangan (opsional)": "Notes (optional)", "Keterangan wajib diisi.": "Notes are required.", "Keterlambatan per Karyawan": "Lateness per Employee", "Ketuk baris untuk melihat detail, riwayat, mutasi, dan catatan perbaikan.": "Tap a row to see details, history, transfers, and repair notes.", "Ketuk nama staff untuk mengatur aksesnya.": "Tap a staff name to set their access.", "Khusus staf Accounting / Purchasing": "Accounting / Purchasing staff only", "Khusus staf Sales & Marketing": "Sales & Marketing staff only", "Kirim": "Send", "Kirim Email Tes": "Send Test Email", "Kirim Notifikasi": "Send Notification", "Kirim Notifikasi ke Karyawan": "Send Notification to Employees", "Kirim Pengajuan": "Submit Request", "Kirim Pengumuman": "Send Announcement", "Kirim Tugas ke Chat": "Send Task to Chat", "Kirim ke": "Send to", "Kirim kode ke email": "Send code to email", "Kirim kode verifikasi ke email": "Send verification code to email", "Kirim sekarang": "Send now", "Kirim ulang": "Resend", "Kode": "Code", "Kode 6 digit dikirim ke": "6-digit code sent to", "Kode dikirim ke email.": "Code sent to email.", "Kode kedaluwarsa. Kirim ulang.": "Code expired. Resend.", "Kode salah.": "Wrong code.", "Komunikasi": "Communication", "Kondisi": "Condition", "Kondisi Hari Ini": "Today's Condition", "Kondisi:": "Condition:", "Kontrak s/d": "Contract until", "Kosong": "Empty", "Kurang Sehat": "Unwell", "Lama Bekerja": "Length of Service", "Lampiran": "Attachment", "Lampirkan": "Attach", "Lampirkan Tugas": "Attach Task", "Langkah Cepat": "Quick Steps", "Laporan & Grafik": "Reports & Charts", "Lembur": "Overtime", "Lembur Disetujui": "Approved Overtime", "Lewat tenggat": "Overdue", "Libur": "Day Off", "Lihat": "View", "Lihat Kalender": "View Calendar", "Lihat Profil": "View Profile", "Lihat Slip Gaji": "View Payslip", "Lihat profil": "View profile", "Lihat semua": "See all", "Lihat semua pembaruan": "See all updates", "Link (diawali https://)": "Link (starts with https://)", "Link artikel": "Article link", "Link disalin.": "Link copied.", "Link kalender aktif": "Calendar link active", "Logo di tengah": "Centered logo", "Lokasi": "Location", "Lokasi tidak tersedia — tetap bisa absen tanpa lokasi.": "Location unavailable — you can still clock in without it.", "Lokasi tidak tersedia.": "Location unavailable.", "Lupa password atau tidak bisa login?": "Forgot password or can't log in?", "Masuk": "In", "Masuk sebagai HR": "Log in as HR", "Melihat & mencetak kartu karyawan": "View & print employee card", "Melihat daftar aset departemen": "View department assets", "Melihat slip gaji & Take Home Pay": "View payslip & Take Home Pay", "Membaca artikel ABC Hospitality": "Read ABC Hospitality articles", "Membaca pengumuman": "Read announcements", "Membuka kamera...": "Opening camera...", "Memeriksa sensor perangkat...": "Checking device sensor...", "Memuat...": "Loading...", "Menambah, mengedit, dan mengimpor aset departemen": "Add, edit, and import department assets", "Mendekati Target": "Near Target", "Mengajukan cuti": "Request leave", "Mengajukan lembur": "Request overtime", "Menganalisis…": "Analyzing…", "Mengisi form & pengajuan lain": "Fill in forms & other requests", "Mengunggah bukti absen...": "Uploading attendance proof...", "Mengunggah foto...": "Uploading photo...", "Mengunggah gambar...": "Uploading image...", "Mengunggah video... (bisa agak lama)": "Uploading video... (may take a while)", "Menunggu": "Pending", "Menunggu HOD": "Awaiting HOD", "Menunggu HR": "Awaiting HR", "Menyimpan...": "Saving...", "Merapikan…": "Polishing…", "Minggu": "Sunday", "Mode offline": "Offline mode", "Mulai baru": "New chat", "Nama": "Name", "Nama Aset": "Asset Name", "Nama Departemen": "Department Name", "Nama Jabatan": "Position Name", "Nama Karyawan": "Employee Name", "Nama Lengkap": "Full Name", "Nama Lokasi": "Location Name", "Nama Perusahaan": "Company Name", "Nama Project": "Project Name", "Nama Properti": "Property Name", "Nama Shift": "Shift Name", "Nama Shift Baru": "New Shift Name", "Nama lengkap": "Full name", "Nama tampilan": "Display name", "Nama wajib diisi.": "Name is required.", "Nanti": "Later", "Nanti saja": "Maybe later", "Nilai": "Score", "No. BPJS Kesehatan": "BPJS Health No.", "No. BPJS Ketenagakerjaan": "BPJS Employment No.", "No. HP / WhatsApp": "Phone / WhatsApp", "Nomor Telepon": "Phone Number", "Nonaktif": "Inactive", "Notifikasi": "Notifications", "Notifikasi Absen Staf": "Staff Attendance Notifications", "Notifikasi Email": "Email Notifications", "Notifikasi Perangkat": "Device Notifications", "Notifikasi Terjadwal": "Scheduled Notifications", "Notifikasi di Aplikasi": "In-App Notifications", "Notifikasi lewat email": "Email notifications", "Notifikasi perangkat diaktifkan.": "Device notifications enabled.", "Notifikasi tidak muncul?": "Not receiving notifications?", "Panduan & FAQ": "Guide & FAQ", "Panduan Kerja": "Work Guide", "Pantauan SOP per Departemen": "SOP Monitoring per Department", "Pantauan Selaras Board": "Selaras Board Monitoring", "Password baru (kosongkan jika tidak diubah)": "New password (leave blank to keep)", "Password minimal 4 karakter.": "Password must be at least 4 characters.", "Pekerjaan dicatat.": "Work logged.", "Pekerjaan dihapus.": "Work deleted.", "Pelaku": "Actor", "Pemberitahuan tiap staf absen masuk (jam, tepat waktu/telat). Bisa ramai, bawaan: mati.": "Alert for every staff clock-in (time, on time/late). Can be noisy, default: off.", "Pemberitahuan tiap staf absen pulang beserta lama jam kerja. Bawaan: mati.": "Alert for every staff clock-out with hours worked. Default: off.", "Pencapaian": "Achievement", "Pendapatan": "Revenue", "Penerima": "Recipients", "Pengajuan": "Requests", "Pengajuan & lainnya": "Requests & more", "Pengajuan Anda langsung diteruskan ke HR untuk persetujuan final.": "Your request goes straight to HR for final approval.", "Pengajuan Anda langsung diteruskan ke HR untuk persetujuan final. Kalau disetujui, hari tersebut otomatis ditandai Cuti di jadwal.": "Your request goes straight to HR for final approval. If approved, those days are marked as Leave on the schedule.", "Pengajuan Cuti": "Leave Requests", "Pengajuan Cuti / Izin": "Leave / Permit Request", "Pengajuan Lembur": "Overtime Requests", "Pengajuan cuti, lembur, form, KPI, dan pemberitahuan sistem lain.": "Leave, overtime, form, KPI requests and other system alerts.", "Pengajuan dibatalkan.": "Request cancelled.", "Pengajuan dikirim, menunggu persetujuan HOD.": "Request sent, awaiting HOD approval.", "Pengajuan dikirim, menunggu persetujuan HR.": "Request sent, awaiting HR approval.", "Pengajuan disetujui.": "Request approved.", "Pengajuan ditolak.": "Request rejected.", "Pengajuan terkirim.": "Request sent.", "Pengajuan, pengumuman & lainnya": "Requests, announcements & more", "Pengaturan": "Settings", "Pengaturan Jadwal": "Schedule Settings", "Pengaturan Notifikasi": "Notification Settings", "Pengaturan ini berlaku untuk semua akun HR. Notifikasi yang dimatikan tidak akan dikirim sama sekali.": "These settings apply to all HR accounts. Disabled notifications will not be sent at all.", "Pengaturan ini hanya untuk akunmu. Notifikasi yang dimatikan tidak akan dikirim sama sekali.": "These settings are for your account only. Disabled notifications will not be sent at all.", "Pengeluaran": "Expenses", "Penggajian": "Payroll", "Pengingat Shift": "Shift Reminder", "Pengingat shift": "Shift reminder", "Pengumuman": "Announcements", "Pengumuman dihapus.": "Announcement deleted.", "Pengumuman terkirim.": "Announcement sent.", "Perangkat Login": "Signed-in Devices", "Perangkat ini": "This device", "Perangkat ini tidak mendukung sidik jari / Face ID.": "This device does not support fingerprint / Face ID.", "Perangkat yang sedang/pernah masuk ke akun Anda. Jika ada yang tidak dikenal, keluarkan lalu ganti password.": "Devices signed in to your account. If you see one you don't recognize, sign it out and change your password.", "Perangkat/browser ini tidak mendukung notifikasi sistem. Notifikasi tetap muncul di ikon lonceng.": "This device/browser doesn't support system notifications. They still appear under the bell icon.", "Perbarui": "Update", "Perbarui Dokumen": "Update Document", "Peringatan Absen Hari Ini": "Today's Attendance Alerts", "Periode": "Period", "Periode cuti mulai (bulan perpanjangan kontrak)": "Leave period starts (contract renewal month)", "Periode:": "Period:", "Perlu Perhatian": "Needs Attention", "Persetujuan": "Approvals", "Persetujuan Jadwal": "Schedule Approval", "Persetujuan KPI": "KPI Approval", "Persetujuan Lembur Tim": "Team Overtime Approval", "Persetujuan Tim": "Team Approvals", "Perubahan disimpan.": "Changes saved.", "Pesan": "Message", "Pesan baru dari HR dan rekan kerja.": "New messages from HR and colleagues.", "Pesan baru dari karyawan lain.": "New messages from other employees.", "Pesan gagal terkirim. Periksa koneksi lalu coba lagi.": "Message failed to send. Check your connection and try again.", "Pilih": "Select", "Pilih departemen.": "Select a department.", "Pilih jam mulai dan jam akhir untuk mengetahui berapa jam yang telah Anda lakukan.": "Pick start and end times to see how many hours you worked.", "Pilih karyawan": "Select employee", "Pilih karyawan.": "Select an employee.", "Pilih karyawan...": "Select employee...", "Pilih penerima.": "Select recipients.", "Pilih percakapan atau mulai chat baru.": "Select a conversation or start a new chat.", "Potongan": "Deductions", "Potongan Keterlambatan": "Late Deduction", "Prioritas": "Priority", "Profil": "Profile", "Profil Karyawan": "Employee Profile", "Profil Saya": "My Profile", "Profil disimpan.": "Profile saved.", "Progres": "Progress", "Properti": "Property", "Pulang": "Out", "Rabu": "Wednesday", "Rapikan dengan AI": "Polish with AI", "Rata-rata Kehadiran": "Average Attendance", "Rekam video": "Record video", "Rekap Kerja": "Work Recap", "Rendah": "Low", "Report Karyawan": "Employee Report", "Reset ke Data Contoh": "Reset to Sample Data", "Ringkas absensi saya bulan ini": "Summarize my attendance this month", "Ringkasan (opsional)": "Summary (optional)", "Ringkasan Absensi Tim": "Team Attendance Summary", "Ringkasan Bulan Ini": "This Month's Summary", "Ringkasan Penggajian": "Payroll Summary", "Ringkasan Progres Tim": "Team Progress Summary", "Riwayat": "History", "Riwayat Aktivitas": "Activity Log", "Riwayat KPI": "KPI History", "Riwayat Lembur Saya": "My Overtime History", "Riwayat Pengajuan Saya": "My Request History", "Riwayat Pengumuman": "Announcement History", "SDM": "HR", "SLIP GAJI": "PAYSLIP", "SOP & Peraturan": "SOPs & Rules", "Saat ada yang absen masuk melewati jam jadwal (termasuk info jam fleksibel).": "When someone clocks in after their scheduled time (incl. flexible-hours info).", "Saat banner diketuk": "When the banner is tapped", "Sabtu": "Saturday", "Sakit": "Sick", "Sakit / Izin": "Sick / Permit", "Sakit/Izin": "Sick/Permit", "Saklar utama. Matikan untuk berhenti menerima semua pemberitahuan.": "Master switch. Turn off to stop all notifications.", "Salin": "Copy", "Salin Link": "Copy Link", "Sambungkan ke Google Calendar": "Connect to Google Calendar", "Saran Jadwal AI": "AI Schedule Suggestion", "Saya & seluruh tim": "Me & the whole team", "Sedang": "Medium", "Sedang offline: perubahan belum bisa disimpan. Coba lagi setelah koneksi pulih.": "Offline: changes can't be saved yet. Try again once you're back online.", "Sehat": "Healthy", "Sekali, pada tanggal & jam tertentu": "Once, at a specific date & time", "Selamat datang di ABC Selaras": "Welcome to ABC Selaras", "Selasa": "Tuesday", "Selengkapnya": "More", "Selesai": "Done", "Selesai hari ini": "Done today", "Seluruh karyawan": "All employees", "Semua": "All", "Semua Departemen": "All Departments", "Semua HOD": "All HODs", "Semua Peran": "All Roles", "Semua Properti": "All Properties", "Semua Staff": "All Staff", "Semua Staff & HOD": "All Staff & HODs", "Semua Status": "All Statuses", "Semua departemen": "All departments", "Semua karyawan": "All employees", "Semua kategori": "All categories", "Semua kondisi": "All conditions", "Semua properti": "All properties", "Semua staf": "All staff", "Semua status": "All statuses", "Senin": "Monday", "Setelah semua potongan": "After all deductions", "Setiap absen masuk": "Every clock-in", "Setiap absen pulang": "Every clock-out", "Setiap bulan": "Monthly", "Setiap hari": "Daily", "Setiap minggu": "Weekly", "Setujui": "Approve", "Sidik Jari / Face ID": "Fingerprint / Face ID", "Sidik jari / Face ID tidak bisa dipakai?": "Fingerprint / Face ID not working?", "Simpan": "Save", "Simpan Absensi": "Save Attendance", "Simpan Aturan": "Save Rules", "Simpan Jurnal": "Save Journal", "Simpan Profil": "Save Profile", "Simpan Tugas": "Save Task", "Sisa Cuti": "Remaining Leave", "Sisa Cuti Tahunan": "Remaining Annual Leave", "Sistem": "System", "Skor KPI per Departemen": "KPI Score per Department", "Slip Gaji": "Payslip", "Slip Gaji Saya": "My Payslip", "Staf": "Staff", "Staf absen telat": "Staff clocked in late", "Staf belum absen": "Staff not clocked in", "Status Aktif": "Active Status", "Status Saat Ini": "Current Status", "Status persetujuan, pengumuman HR, dan pemberitahuan sistem lain.": "Approval status, HR announcements, and other system alerts.", "Struktur Organisasi": "Organization Chart", "Struktur organisasi group belum dibuat. Hubungi HR.": "The group org chart hasn't been created yet. Contact HR.", "Sudah 8 jam kerja. Jangan lupa Absen Pulang.": "8 working hours done. Don't forget to clock out.", "Susun Otomatis dari Data Karyawan": "Auto-build from Employee Data", "Tambah": "Add", "Tambah Akun HR": "Add HR Account", "Tambah Artikel": "Add Article", "Tambah Artikel Baru": "Add New Article", "Tambah Banner": "Add Banner", "Tambah Foto": "Add Photo", "Tambah Lokasi": "Add Location", "Tambah ke Board": "Add to Board", "Tambahkan ke Google Calendar": "Add to Google Calendar", "Tampil sesaat ketika aplikasi dibuka di HP &amp; aplikasi Android/iPhone. Di web (laptop) tetap logo standar. Bisa diganti logo, maskot, atau poster acara.": "Shown briefly when the app opens on phones &amp; the Android/iPhone app. On the web (laptop) the standard logo is always used. Can be a logo, mascot, or event poster.", "Tampilkan di dashboard": "Show on dashboard", "Tampilkan jadwal shift, libur/cuti, tenggat tugas, dan agenda di Google Calendar. Ter-update otomatis.": "Show shifts, days off/leave, task deadlines, and agenda in Google Calendar. Updates automatically.", "Tandai semua dibaca": "Mark all as read", "Tandai sudah dibaca": "Mark as read", "Tanggal": "Date", "Tanggal Bergabung": "Join Date", "Tanggal Lahir": "Date of Birth", "Tanggal Mulai": "Start Date", "Tanggal Selesai": "End Date", "Tanggal selesai tidak boleh sebelum tanggal mulai.": "End date cannot be before start date.", "Tanggal tiap bulan": "Day of month", "Tanpa keterangan": "No notes", "Tanya apa saja soal jadwal, cuti, absensi, SOP, atau cara memakai aplikasi. Jawaban saya berdasarkan data akun Anda.": "Ask anything about schedules, leave, attendance, SOPs, or how to use the app. My answers are based on your account data.", "Tarif Potongan per Menit Telat (Rp)": "Deduction Rate per Late Minute (Rp)", "Teks tombol (opsional)": "Button text (optional)", "Telat": "Late", "Telepon": "Phone", "Tenggat": "Due Date", "Tepat waktu": "On time", "Terakhir diperbarui": "Last updated", "Terapkan": "Apply", "Tercapai": "Achieved", "Terkirim": "Sent", "Terlalu banyak percobaan.": "Too many attempts.", "Terpakai": "Used", "Tersambung Google": "Linked to Google", "Tes Koneksi AI": "Test AI Connection", "Tidak ada karyawan.": "No employees.", "Tidak ada notifikasi.": "No notifications.", "Tidak ada pengajuan yang menunggu.": "No pending requests.", "Tidak ada peringatan hari ini.": "No alerts today.", "Tidak ada tugas aktif.": "No active tasks.", "Tidak bisa mengakses kamera. Izinkan akses kamera untuk situs ini di pengaturan browser, lalu coba lagi.": "Can't access the camera. Allow camera access for this site in browser settings, then try again.", "Tidak melakukan apa-apa": "Do nothing", "Tim": "Team", "Tim Saya": "My Team", "Tinggi": "High", "Tinjau": "Review", "Tipe": "Type", "Tolak": "Reject", "Toleransi Keterlambatan (menit)": "Late Tolerance (minutes)", "Total Aset": "Total Assets", "Total Menit Telat": "Total Late Minutes", "Total Pendapatan": "Total Revenue", "Total Potongan": "Total Deductions", "Total Telat": "Total Late", "Tugas": "Tasks", "Tugas & Aktivitas": "Tasks & Activities", "Tugas & Kerja": "Tasks & Work", "Tugas HR (pribadi)": "HR Tasks (personal)", "Tugas Selaras Board": "Selaras Board Tasks", "Tugas Selesai": "Tasks Done", "Tugas baru dari HR/HOD dan pembaruan tugasmu.": "New tasks from HR/HOD and updates to your tasks.", "Tugas baru dibuat atau diselesaikan oleh karyawan.": "Tasks created or completed by employees.", "Tugas di kolom": "Tasks in the column", "Tugas dihapus.": "Task deleted.", "Tugas saya": "My tasks", "Tugaskan ke": "Assign to", "Tulis Rekap Kerja hari ini dulu sebelum absen pulang.": "Write today's Work Recap before clocking out.", "Tulis pertanyaan…": "Type a question…", "Tulis pesan...": "Write a message...", "Tunggu sebentar sebelum kirim ulang.": "Wait a moment before resending.", "Tutup": "Close", "Uang Makan": "Meal Allowance", "Ubah": "Change", "Ubah Profil": "Edit Profile", "Ubah Tugas": "Edit Task", "Umum (semua departemen)": "General (all departments)", "Unduh APK Android": "Download Android APK", "Unduh Belakang (PNG)": "Download Back (PNG)", "Unduh Data (Excel)": "Download Data (Excel)", "Unduh Depan (PNG)": "Download Front (PNG)", "Unduh Excel": "Download Excel", "Unduh Grafik (PNG)": "Download Chart (PNG)", "Unduh PDF": "Download PDF", "Unduh Slip (PDF)": "Download Slip (PDF)", "Unduh Template": "Download Template", "Unggah gambar": "Upload image", "Untuk HOD": "For HODs", "Untuk HR": "For HR", "Untuk seluruh karyawan (berlaku untuk semua akun HR).": "For all employees (applies to all HR accounts).", "Urungkan": "Undo", "Urutan di sini = urutan tampil di dashboard.": "The order here = the order shown on the dashboard.", "Username tidak boleh kosong.": "Username cannot be empty.", "Verifikasi": "Verify", "Verifikasi & Kirim Absen": "Verify & Submit Attendance", "Verifikasi bahwa email ini milikmu:": "Verify that this email is yours:", "Verifikasi email di Profil untuk mengaktifkan.": "Verify your email in Profile to enable.", "Verifikasi email dulu untuk mengaktifkan.": "Verify your email first to enable.", "Verifikasi:": "Verification:", "Versi baru aplikasi tersedia.": "A new app version is available.", "Versi di perangkat ini": "Version on this device", "Video siap dikirim": "Video ready to send", "Wajib": "Required", "Wajib verifikasi identitas saat absen (sidik jari / Face ID, atau kode email)": "Require identity verification at clock-in (fingerprint / Face ID, or email code)", "Waktu": "Time", "Waktu kirim": "Send time", "Yang Baru": "What's New", "atau": "or", "atau pakai username": "or use username", "e-ID CARD KARYAWAN": "EMPLOYEE e-ID CARD", "hari tanpa keterangan": "days without notice", "karyawan ABC Hospitality Group.": "employees of ABC Hospitality Group.", "kembalikan ke HR Department.": "return it to the HR Department.", "otomatis terhapus 30 hari setelah selesai.": "deleted automatically 30 days after completion.", "target 8 jam": "8-hour target", "untuk membuat dari data karyawan, lalu rapikan.": "to build from employee data, then tidy up.", "untuk memulai chat atau membuat grup.": "to start a chat or create a group.", "untuk mulai mendata inventaris departemen.": "to start recording department inventory."};/*/I18N-EN*/
+/*I18N-EN*/var I18N_EN = {"&#8682; Import Spreadsheet": "⇪ Import Spreadsheet", "(tidak ada)": "(none)", "+ Baru": "+ New", "+ Tambah / Tugaskan Tugas": "+ Add / Assign Task", "+ Tambah Aset": "+ Add Asset", "+ Tambah Departemen Baru": "+ Add New Department", "+ Tambah Jabatan": "+ Add Position", "+ Tambah Jurnal": "+ Add Journal", "+ Tambah Karyawan": "+ Add Employee", "+ Tambah Properti Baru": "+ Add New Property", "+ Tambah SOP / Peraturan": "+ Add SOP / Rule", "+ Tambah Tugas": "+ Add Task", ", login, lalu ketuk": ", log in, then tap", ", pukul": ", at", "- Akun -": "- Account -", "- Lewati -": "- Skip -", "1. Kartu ini adalah identitas resmi": "1. This card is the official ID of", "11 digit": "11 digits", "13 digit": "13 digits", "2. Tinjau Pengajuan Cuti": "2. Review Leave Requests", "2. Wajib dikenakan selama jam kerja di": "2. Must be worn during working hours at", "3. Kartu tidak dapat dipindahtangankan.": "3. This card is non-transferable.", "3. Lihat & Unduh Slip Gaji": "3. View & Download Payslip", "4. Jika menemukan kartu ini, mohon": "4. If found, please", "4. Kelola Data Karyawan": "4. Manage Employee Data", "5. Tinjau KPI": "5. Review KPIs", "AI menyusun…": "AI is drafting…", "Absen": "Attendance", "Absen Masuk": "Clock In", "Absen Masuk Sekarang": "Clock In Now", "Absen Masuk untuk Hari Ini": "Clock In for Today", "Absen Pulang": "Clock Out", "Absen Pulang Sekarang": "Clock Out Now", "Absen di luar jangkauan": "Clocked in out of range", "Absen di luar radius lokasi kantor atau tanpa GPS.": "Clocked in outside the office radius or without GPS.", "Absen hari ini sudah lengkap. Sampai jumpa besok!": "Today's attendance is complete. See you tomorrow!", "Absen tepat waktu, catat tugasmu, dan pantau semuanya di satu tempat.": "Clock in on time, log your tasks, and track everything in one place.", "Absensi": "Attendance", "Absensi & Pencocokan": "Attendance & Matching", "Absensi & Pencocokan Jadwal": "Attendance & Schedule Matching", "Absensi Hari Ini": "Today's Attendance", "Absensi Saya": "My Attendance", "Absensi Shift Malam (berjalan)": "Night Shift Attendance (in progress)", "Absensi Tim": "Team Attendance", "Absensi disimpan.": "Attendance saved.", "Ada data yang salah? Hubungi HR.": "Something wrong? Contact HR.", "Ada versi baru — perbarui sekarang": "New version available — update now", "Agenda & Kalender": "Agenda & Calendar", "Agenda Google dimuat ulang.": "Google agenda reloaded.", "Agenda dihapus.": "Agenda deleted.", "Agenda disimpan.": "Agenda saved.", "Ajukan": "Submit", "Ajukan Cuti / Izin": "Request Leave / Permit", "Ajukan Jadwal Departemen ke HR": "Submit Department Schedule to HR", "Ajukan Lembur": "Request Overtime", "Ajukan Semua Departemen Saya": "Submit All My Departments", "Ajukan ke HR": "Submit to HR", "Akan Datang": "Upcoming", "Akses HR": "HR Access", "Akses tambahan": "Extra access", "Aksi": "Actions", "Aktif": "Active", "Aktif untuk semua akun": "On for all accounts", "Aktifkan Notifikasi Perangkat": "Enable Device Notifications", "Aktifkan semua notifikasi": "Enable all notifications", "Aktivitas": "Activity", "Aktivitas Saya": "My Activity", "Aktivitas Selaras Board karyawan": "Employee Selaras Board activity", "Akun": "Account", "Akun Google & Email": "Google Account & Email", "Akun Google tersambung ✓": "Google account linked ✓", "Akun HR": "HR Account", "Akun HR Tambahan": "Additional HR Accounts", "Akun HR dihapus.": "HR account deleted.", "Akun HR diperbarui.": "HR account updated.", "Akun HR ditambahkan.": "HR account added.", "Akun Saya": "My Account", "Akun dan lawan akun tidak boleh sama.": "Account and counter-account must differ.", "Akun ditambahkan.": "Account added.", "Akun ini telah dikeluarkan dari perangkat ini. Silakan login kembali.": "This account was signed out from this device. Please sign in again.", "Alamat": "Address", "Alamat / Keterangan": "Address / Notes", "Alpha": "Absent", "Ambil Foto": "Take Photo", "Ambil Ulang": "Retake", "Ambil foto selfie dulu.": "Take a selfie first.", "Anda": "You", "Anda belum ditunjuk sebagai HOD departemen mana pun.": "You have not been assigned as HOD of any department.", "Anda dikeluarkan dari perangkat ini.": "You were signed out from this device.", "Anggota": "Members", "Apa yang dikerjakan": "What was done", "Aplikasi": "App", "Aplikasi ABC Selaras": "ABC Selaras App", "Aplikasi ini diproduksi dan dikembangkan oleh": "This app is produced and developed by", "Arah": "Direction", "Artikel": "Articles", "Artikel ABC": "ABC Articles", "Artikel ABC Hospitality": "ABC Hospitality Articles", "Artikel dengan link ini sudah ada.": "An article with this link already exists.", "Artikel dihapus.": "Article deleted.", "Artikel disimpan.": "Article saved.", "Aset": "Assets", "Aset Inventaris": "Inventory Assets", "Aset Inventaris (lihat)": "Inventory Assets (view)", "Aset dihapus.": "Asset deleted.", "Asisten AI": "AI Assistant", "Asisten AI (Gemini)": "AI Assistant (Gemini)", "Asisten Selaras": "Selaras Assistant", "Atasan langsung": "Direct supervisor", "Atur / Edit Jadwal": "Set / Edit Schedule", "Atur Jadwal Tim": "Set Team Schedule", "Aturan BPJS & Potongan Keterlambatan": "BPJS & Late Deduction Rules", "Aturan penggajian disimpan.": "Payroll rules saved.", "Audit / Cek Fisik": "Audit / Physical Check", "BPJS Kes.": "BPJS Health", "BPJS Kesehatan": "BPJS Health", "BPJS Kesehatan (% dari Gaji Pokok)": "BPJS Health (% of Base Salary)", "BPJS Ketenagakerjaan": "BPJS Employment", "BPJS Ketenagakerjaan (% dari Gaji Pokok)": "BPJS Employment (% of Base Salary)", "BPJS TK": "BPJS Employment", "Baca Kebijakan Privasi": "Read Privacy Policy", "Baca Ketentuan Layanan": "Read Terms of Service", "Bagaimana cara absen masuk?": "How do I clock in?", "Bagaimana cara absen pulang?": "How do I clock out?", "Bagaimana cara mengajukan lembur?": "How do I request overtime?", "Bagaimana izin tidak masuk kerja (cuti / sakit / izin)?": "How do I take time off (leave / sick / permit)?", "Bagaimana melihat dan mengunduh slip gaji?": "How do I view and download my payslip?", "Bagaimana melihat jadwal kerja saya?": "How do I see my work schedule?", "Bagaimana memakai Asisten AI?": "How do I use the AI Assistant?", "Bagaimana memakai Selaras Board?": "How do I use Selaras Board?", "Bagaimana memasang atau memperbarui aplikasi?": "How do I install or update the app?", "Bagaimana menambah karyawan atau memberi akses HR?": "How do I add employees or grant HR access?", "Bagaimana mengajukan lembur?": "How do I request overtime?", "Bagaimana mengatur jadwal tim?": "How do I set the team schedule?", "Bagaimana mengganti foto profil dan email?": "How do I change my profile photo and email?", "Bagaimana menyetujui cuti / lembur tim?": "How do I approve team leave / overtime?", "Bagaimana menyetujui jadwal, cuti, dan lembur?": "How do I approve schedules, leave and overtime?", "Bagikan": "Share", "Bahasa": "Language", "Bahasa / Language": "Language / Bahasa", "Balas": "Reply", "Banner dihapus.": "Banner deleted.", "Banner disimpan.": "Banner saved.", "Banner hanya tampil di tampilan HP / aplikasi.": "Banners only appear on phones / the app.", "Barang Diterima": "Goods Received", "Baris Jurnal (total debit harus sama dengan kredit)": "Journal Lines (total debit must equal credit)", "Batal": "Cancel", "Batalkan": "Cancel", "Batas Maksimum Potongan Telat per Bulan (Rp, kosongkan/0 = tanpa batas)": "Monthly Late Deduction Cap (Rp, blank/0 = no cap)", "Batas pemakaian / akun / hari": "Usage limit / account / day", "Beban": "Expenses", "Belakang": "Back", "Belum Diajukan": "Not Submitted", "Belum Diatur": "Not Set", "Belum Diisi": "Not Filled", "Belum ada": "None yet", "Belum ada HOD": "No HOD yet", "Belum ada HOD yang ditunjuk.": "No HOD assigned yet.", "Belum ada KPI yang diajukan.": "No KPIs submitted yet.", "Belum ada SOP atau peraturan.": "No SOPs or rules yet.", "Belum ada SOP atau peraturan. Tambahkan lewat form di atas.": "No SOPs or rules yet. Add one using the form above.", "Belum ada aktivitas tercatat.": "No activity recorded yet.", "Belum ada akun HR tambahan.": "No additional HR accounts yet.", "Belum ada anggota.": "No members yet.", "Belum ada artikel.": "No articles yet.", "Belum ada aset. Klik": "No assets yet. Click", "Belum ada banner yang ditampilkan.": "No banners displayed yet.", "Belum ada banner.": "No banners yet.", "Belum ada catatan jam bulan ini.": "No hours logged this month.", "Belum ada catatan perangkat.": "No devices recorded yet.", "Belum ada data absensi bulan ini.": "No attendance data this month.", "Belum ada data bulan ini.": "No data this month.", "Belum ada data karyawan.": "No employee data yet.", "Belum ada data untuk grafik.": "No data for charts yet.", "Belum ada data.": "No data yet.", "Belum ada departemen lain dengan karyawan aktif.": "No other departments with active employees.", "Belum ada grafik untuk diunduh.": "No charts to download yet.", "Belum ada indikator.": "No indicators yet.", "Belum ada jadwal yang diajukan.": "No schedules submitted yet.", "Belum ada karyawan aktif.": "No active employees yet.", "Belum ada karyawan dengan akses HR.": "No employees with HR access yet.", "Belum ada karyawan.": "No employees yet.", "Belum ada kategori.": "No categories yet.", "Belum ada pengajuan cuti.": "No leave requests yet.", "Belum ada pengajuan lembur.": "No overtime requests yet.", "Belum ada pengajuan.": "No requests yet.", "Belum ada pengumuman.": "No announcements yet.", "Belum ada percakapan.": "No conversations yet.", "Belum ada project aktif untuk dicatat jamnya.": "No active projects to log hours for.", "Belum ada riwayat KPI.": "No KPI history yet.", "Belum ada riwayat.": "No history yet.", "Belum ada staf yang mengisi KPI bulan ini.": "No staff have filled in KPIs this month.", "Belum ada staff di departemen ini.": "No staff in this department yet.", "Belum ada struktur.": "No structure yet.", "Belum ada tugas di Selaras Board.": "No tasks on Selaras Board yet.", "Belum diajukan": "Not submitted", "Belum diatur": "Not set", "Belum dibaca": "Unread", "Belum diisi": "Not filled", "Belum terverifikasi": "Not verified", "Beralih ke Mode Karyawan": "Switch to Employee Mode", "Berapa sisa cuti saya?": "How much leave do I have left?", "Beri Akses HR": "Grant HR Access", "Beri bintang": "Star", "Berkas tidak ditemukan.": "File not found.", "Berlaku untuk": "Applies to", "Berlangsung": "Ongoing", "Besar": "Large", "Bintang": "Starred", "Bintang dihapus.": "Star removed.", "Biru": "Blue", "Board Saya": "My Board", "Board tugas, project & timesheet, agenda, rekap kerja": "Task board, projects & timesheets, agenda, work recap", "Bobot": "Weight", "Browser/perangkat ini tidak mendukung notifikasi.": "This browser/device does not support notifications.", "Buat / Lihat PO": "Create / View PO", "Buat Jurnal": "Create Journal", "Buat Pengumuman": "Create Announcement", "Buat grup baru": "Create new group", "Buat ringkasan": "Generate summary", "Buka": "Open", "Buka ABC Selaras dari": "Open ABC Selaras from", "Buka Dashboard Accounting": "Open Accounting Dashboard", "Buka Dashboard Sales": "Open Sales Dashboard", "Buka File": "Open File", "Buka Pantauan": "Open Monitoring", "Buka Profil": "Open Profile", "Buka Selaras Board": "Open Selaras Board", "Buka abchospitality.co.id": "Open abchospitality.co.id", "Buka abchospitality.co.id/article": "Open abchospitality.co.id/article", "Buka di Board": "Open in Board", "Buka di Google": "Open in Google", "Buka di Google Maps": "Open in Google Maps", "Buka halaman di aplikasi": "Open an app page", "Buka halaman saat diklik": "Page opened on click", "Buka link / website": "Open a link / website", "Bukti": "Proof", "Bukti Absensi": "Attendance Proof", "Bulan": "Month", "Bulan berjalan": "Current month", "Cabut": "Revoke", "Cari SOP / peraturan...": "Search SOPs / rules...", "Cari kode, nama, serial, pemegang...": "Search code, name, serial, holder...", "Cari nama atau grup...": "Search name or group...", "Cari nama staf…": "Search staff name…", "Cari nama...": "Search name...", "Cari nama…": "Search name…", "Cari tugas atau nama...": "Search task or name...", "Catat Kegiatan": "Log Activity", "Catatan": "Notes", "Catatan (opsional)": "Notes (optional)", "Catatan Pekerjaan:": "Work Notes:", "Catatan dihapus.": "Note deleted.", "Catatan perubahan": "Change notes", "Cetak": "Print", "Cetak Label QR": "Print QR Labels", "Cetak tidak didukung di perangkat ini.": "Printing is not supported on this device.", "Cetak tidak didukung di perangkat ini. Gunakan Unduh PNG.": "Printing is not supported on this device. Use Download PNG.", "Chat bersama beberapa orang sekaligus": "Chat with several people at once", "Chat diarsipkan. Pesan baru tidak akan mengeluarkannya dari arsip.": "Chat archived. New messages won't unarchive it.", "Chat dihapus.": "Chat deleted.", "Chat dikeluarkan dari arsip.": "Chat unarchived.", "Chat dilepas dari sematan.": "Chat unpinned.", "Chat disematkan di atas.": "Chat pinned to top.", "Coba Lagi": "Try Again", "Coba Sekarang": "Try Now", "Contoh:": "Example:", "Contoh: 2.5": "Example: 2.5", "Contoh: Besok briefing jam 08.00 di lobby Padi Heritage.": "Example: Briefing tomorrow at 08.00 in the Padi Heritage lobby.", "Contoh: Jangan lupa absen tepat waktu ya": "Example: Don't forget to clock in on time", "Contoh: Selamat Datang di ABC Selaras": "Example: Welcome to ABC Selaras", "Contoh: Siapkan konten Instagram minggu ini": "Example: Prepare this week's Instagram content", "Cuti": "Leave", "Cuti & Izin": "Leave & Permits", "Cuti / Libur": "Leave / Day Off", "Cuti Tahunan": "Annual Leave", "Daftar Akun": "Account List", "Daftar Banner": "Banner List", "Dana Masuk": "Funds In", "Dari": "From", "Dari URL": "From URL", "Dashboard Accounting": "Accounting Dashboard", "Data Karyawan": "Employee Data", "Data Kepegawaian": "Employment Data", "Data Pribadi": "Personal Data", "Data berhasil diimpor.": "Data imported successfully.", "Data diekspor.": "Data exported.", "Data direset ke data contoh.": "Data reset to sample data.", "Data karyawan disimpan.": "Employee data saved.", "Data karyawan tidak ditemukan.": "Employee data not found.", "Data tidak ditemukan.": "Data not found.", "Depan": "Front", "Departemen": "Department", "Departemen Jam Fleksibel": "Flexible-Hours Departments", "Departemen ditambahkan.": "Department added.", "Departemen itu sudah ada.": "That department already exists.", "Departemen:": "Department:", "Deskripsi": "Description", "Detail / Slip": "Details / Slip", "Detail Karyawan:": "Employee Details:", "Diarsipkan": "Archived", "Dibaca staf": "Read by staff", "Dibagikan ke": "Shared with", "Dibayar / diterima lewat": "Paid / received via", "Dibuka di browser — tekan lama lalu pilih Simpan/Unduh.": "Opened in browser — long-press then choose Save/Download.", "Diisi oleh": "Filled by", "Dijeda": "Paused", "Dikeluarkan": "Signed out", "Disembunyikan": "Hidden", "Disetujui": "Approved", "Disetujui & diterbitkan.": "Approved & published.", "Disetujui, diteruskan ke HR untuk persetujuan final.": "Approved, forwarded to HR for final approval.", "Ditandai sudah dibaca.": "Marked as read.", "Ditarik": "Withdrawn", "Ditolak": "Rejected", "Ditolak. HOD diberi tahu.": "Rejected. HOD notified.", "Ditugaskan ke": "Assigned to", "Diurutkan dari yang terbanyak": "Sorted from highest", "Dokumen / berkas": "Document / file", "Dokumen dibuat otomatis oleh Sistem HR.": "Document generated automatically by the HR System.", "Dokumen dihapus.": "Document deleted.", "Durasi": "Duration", "Durasi harus antara 0,25 dan 24 jam.": "Duration must be between 0.25 and 24 hours.", "Edit Artikel": "Edit Article", "Edit Karyawan": "Edit Employee", "Edit Pekerjaan": "Edit Work", "Email (untuk notifikasi email, opsional)": "Email (for email notifications, optional)", "Email belum diisi": "No email yet", "Email belum terdaftar. Hubungi HR untuk menambahkan email.": "No email registered. Contact HR to add one.", "Email disimpan.": "Email saved.", "Email disimpan. Mengirim kode verifikasi...": "Email saved. Sending verification code...", "Email itu sudah dipakai karyawan lain.": "That email is already used by another employee.", "Email terverifikasi": "Email verified", "Email terverifikasi ✓ Notifikasi email aktif.": "Email verified ✓ Email notifications on.", "Emas": "Gold", "Est. Potongan": "Est. Deduction", "Estimasi Potongan Telat": "Estimated Late Deduction", "Estimasi Total THP": "Estimated Total THP", "Estimasi bulan ini": "This month's estimate", "File bukan paket dokumen ABC Selaras yang valid.": "File is not a valid ABC Selaras document package.", "File harus berupa gambar.": "File must be an image.", "File terlalu besar (maks. 10 MB).": "File too large (max. 10 MB).", "File tidak ditemukan.": "File not found.", "Fitur diblokir": "Feature blocked", "Format email tidak valid.": "Invalid email format.", "Format file tidak dikenali.": "Unrecognized file format.", "Format kolom:": "Column format:", "Foto": "Photo", "Foto dihapus.": "Photo deleted.", "Foto gagal diunggah, data tetap disimpan.": "Photo upload failed, data still saved.", "Foto grup diperbarui.": "Group photo updated.", "Foto profil dihapus.": "Profile photo removed.", "Foto profil diperbarui.": "Profile photo updated.", "Foto siap dikirim": "Photo ready to send", "Foto tidak ditemukan.": "Photo not found.", "Gagal membaca berkas.": "Failed to read file.", "Gagal membaca file JSON.": "Failed to read JSON file.", "Gagal membaca file. Pastikan formatnya sesuai template.": "Failed to read file. Make sure it matches the template.", "Gagal membuat file .ics.": "Failed to create .ics file.", "Gagal membuat gambar (perlu koneksi internet).": "Failed to create image (internet required).", "Gagal membuat gambar grafik.": "Failed to create chart image.", "Gagal membuat gambar.": "Failed to create image.", "Gagal membuat template.": "Failed to create template.", "Gagal membuka berkas.": "Failed to open file.", "Gagal membuka file.": "Failed to open file.", "Gagal memproses foto.": "Failed to process photo.", "Gagal memproses gambar.": "Failed to process image.", "Gagal memproses/mengunggah lampiran.": "Failed to process/upload attachment.", "Gagal memuat lampiran.": "Failed to load attachment.", "Gagal menerapkan paket. Coba lagi.": "Failed to apply package. Try again.", "Gagal mengaktifkan notifikasi perangkat.": "Failed to enable device notifications.", "Gagal mengambil foto, coba lagi.": "Failed to take photo, try again.", "Gagal menghapus pesan.": "Failed to delete message.", "Gagal menghubungkan Google. Coba lagi.": "Failed to connect Google. Try again.", "Gagal mengirim absen, coba lagi.": "Failed to submit attendance, try again.", "Gagal mengirim tugas.": "Failed to send task.", "Gagal mengirim, coba lagi.": "Failed to send, try again.", "Gagal mengunduh grafik.": "Failed to download chart.", "Gagal mengunggah file.": "Failed to upload file.", "Gagal mengunggah foto grup.": "Failed to upload group photo.", "Gagal mengunggah foto profil.": "Failed to upload profile photo.", "Gagal mengunggah foto.": "Failed to upload photo.", "Gagal mengunggah gambar banner.": "Failed to upload banner image.", "Gagal mengunggah gambar.": "Failed to upload image.", "Gagal menyalin.": "Failed to copy.", "Gagal menyimpan data.": "Failed to save data.", "Gagal menyimpan media.": "Failed to save media.", "Gagal menyimpan tugas. Coba lagi.": "Failed to save task. Try again.", "Gaji & Tunjangan": "Salary & Allowances", "Gaji Pokok": "Base Salary", "Galeri foto & video": "Photo & video gallery", "Gambar": "Image", "Gambar Layar Memuat": "Loading Screen Image", "Gambar baru (PNG/JPG, maks. 2MB)": "New image (PNG/JPG, max 2MB)", "Gambar disisipkan.": "Image inserted.", "Gambar penuh layar": "Full-screen image", "Gambar siap.": "Image ready.", "Ganti Foto": "Change Photo", "Google Kalender": "Google Calendar", "Google Kalender terhubung.": "Google Calendar connected.", "Grafik": "Charts", "Grafik Saya": "My Charts", "Grafik kehadiran & jam kerja pribadi": "Personal attendance & working-hours charts", "Grafik kehadiranmu pada": "Your attendance chart for", "HOD per Departemen": "HOD per Department", "Hadir": "Present", "Hadir %": "Present %", "Hak Akses Staff": "Staff Permissions", "Halaman ini untuk HOD / Manager dan HR.": "This page is for HODs / Managers and HR.", "Halaman tujuan": "Target page", "Halo! Saya Asisten Selaras.": "Hi! I'm the Selaras Assistant.", "Hapus": "Delete", "Hapus Foto": "Remove Photo", "Hapus Foto Profil": "Remove Profile Photo", "Hapus chat": "Delete chat", "Hapus gambar yang sekarang": "Remove current image", "Hapus percakapan": "Delete conversation", "Hapus untuk saya": "Delete for me", "Hapus untuk semua orang": "Delete for everyone", "Harga satuan": "Unit price", "Hari": "Day", "Hari ini": "Today", "Hari ini bukan jadwal kerja.": "Today is not a working day.", "Hubungkan Google Kalender": "Connect Google Calendar", "ID KARYAWAN": "EMPLOYEE ID", "ID Karyawan": "Employee ID", "Ikut BPJS Kesehatan": "Enrolled in BPJS Health", "Ikut BPJS Ketenagakerjaan": "Enrolled in BPJS Employment", "Impor Absensi dari Spreadsheet": "Import Attendance from Spreadsheet", "Impor Aset dari Excel": "Import Assets from Excel", "Impor Data": "Import Data", "Impor Excel": "Import Excel", "Impor Excel ke Board": "Import Excel to Board", "Impor Paket Dokumen": "Import Document Package", "Impor dari Teks (per orang)": "Import from Text (per person)", "Import Spreadsheet ke Selaras Board": "Import Spreadsheet to Selaras Board", "Indikator KPI ditambahkan.": "KPI indicator added.", "Indikator dihapus.": "Indicator deleted.", "Info Karyawan": "Employee Info", "Info grup": "Group info", "Informasi Perusahaan": "Company Information", "Informasi perusahaan disimpan.": "Company information saved.", "Isi & simpan email dulu.": "Enter & save an email first.", "Isi Dana / Top-up": "Add Funds / Top-up", "Isi alamat.": "Enter an address.", "Isi deskripsi dulu.": "Enter a description first.", "Isi dokumen": "Document content", "Isi jam masuk dan jam pulang.": "Enter clock-in and clock-out times.", "Isi judul agenda.": "Enter an agenda title.", "Isi judul artikel.": "Enter the article title.", "Isi judul dan pesan.": "Enter a title and message.", "Isi judul dokumen.": "Enter a document title.", "Isi judul tugas.": "Enter a task title.", "Isi keterangan.": "Enter a description.", "Isi link artikel (diawali https://).": "Enter the article link (starting with https://).", "Isi nama.": "Enter a name.", "Isi password.": "Enter a password.", "Isi tanggal.": "Enter a date.", "Isi target.": "Enter a target.", "Isi username.": "Enter a username.", "Izin": "Permit", "Izin notifikasi ditolak. Aktifkan lewat pengaturan browser kalau berubah pikiran.": "Notification permission denied. Enable it in browser settings if you change your mind.", "Jabatan": "Position", "Jabatan dihapus.": "Position deleted.", "Jadwal": "Schedule", "Jadwal & Absensi": "Schedule & Attendance", "Jadwal Besok": "Tomorrow's Schedule", "Jadwal Hari Ini": "Today's Schedule", "Jadwal Saat Ini": "Current Schedule", "Jadwal Saya": "My Schedule", "Jadwal belum diatur oleh HOD/HR.": "Schedule not yet set by HOD/HR.", "Jadwal departemen diajukan ke HR.": "Department schedule submitted to HR.", "Jadwal diatur oleh HOD. Cocokkan hasil tarikan absensi di sini.": "Schedules are set by the HOD. Match the attendance pull here.", "Jadwal disetujui.": "Schedule approved.", "Jadwal ditolak.": "Schedule rejected.", "Jadwal saya minggu ini": "My schedule this week", "Jadwal tanggal ini diterapkan.": "Schedule for this date applied.", "Jadwal tim diunduh.": "Team schedule downloaded.", "Jam": "Hours", "Jam (WIB)": "Time (WIB)", "Jam Akhir": "End Time", "Jam Masuk": "Clock-In Time", "Jam Masuk–Pulang": "Clock In–Out", "Jam Mulai": "Start Time", "Jam Pulang": "Clock-Out Time", "Jam masuk": "Clock-in time", "Jam selesai harus setelah jam mulai.": "End time must be after start time.", "Jam tersimpan.": "Hours saved.", "Jatah Cuti Tahunan (hari / periode)": "Annual Leave Quota (days / period)", "Jelaskan pekerjaan yang dilembur": "Describe the overtime work", "Jelaskan pengajuan Anda...": "Describe your request...", "Jenis": "Type", "Jenis Kelamin": "Gender", "Judul": "Title", "Judul 1": "Heading 1", "Judul 2": "Heading 2", "Judul 3": "Heading 3", "Judul Agenda": "Agenda Title", "Judul Tugas": "Task Title", "Judul tugas wajib diisi.": "Task title is required.", "Jumat": "Friday", "Jumlah": "Amount", "Jurnal dihapus.": "Journal deleted.", "Jurnal disimpan.": "Journal saved.", "KPI Tim": "Team KPIs", "KPI disetujui.": "KPI approved.", "KPI ditolak.": "KPI rejected.", "KPI rata-rata": "Average KPI", "Kalender": "Calendar", "Kamera (foto)": "Camera (photo)", "Kamera belum siap.": "Camera not ready.", "Kamis": "Thursday", "Kamu belum punya akses ke Aset Inventaris. Minta HOD/HR membukanya di Hak Akses Staff.": "You don't have access to Inventory Assets yet. Ask your HOD/HR to enable it in Staff Permissions.", "Kamu hanya bisa menghapus tugas buatanmu sendiri.": "You can only delete tasks you created.", "Karyawan": "Employees", "Karyawan Aktif": "Active Employees", "Karyawan dengan Akses HR": "Employees with HR Access", "Karyawan dihapus.": "Employee deleted.", "Kategori": "Category", "Kategori ditambahkan.": "Category added.", "Kategori sudah ada.": "Category already exists.", "Kebijakan Privasi": "Privacy Policy", "Kecil": "Small", "Kegiatan dicatat.": "Activity logged.", "Kehadiran per Staf": "Attendance per Staff", "Kelola Data": "Manage Data", "Kelola HOD": "Manage HODs", "Keluar": "Out", "Keluar Grup": "Leave Group", "Keluarkan": "Remove", "Keluarkan semua perangkat": "Sign out all devices", "Keluarkan semua perangkat lain": "Sign out all other devices", "Kembali": "Back", "Kembalikan bawaan": "Restore default", "Kembalikan ke logo bawaan": "Restore default logo", "Kerja": "Work", "Ketentuan": "Terms", "Ketentuan & Privasi": "Terms & Privacy", "Ketentuan Layanan": "Terms of Service", "Keterangan": "Notes", "Keterangan (opsional)": "Notes (optional)", "Keterangan wajib diisi.": "Notes are required.", "Keterlambatan per Karyawan": "Lateness per Employee", "Ketuk baris untuk melihat detail, riwayat, mutasi, dan catatan perbaikan.": "Tap a row to see details, history, transfers, and repair notes.", "Ketuk nama staff untuk mengatur aksesnya.": "Tap a staff name to set their access.", "Khusus staf Accounting / Purchasing": "Accounting / Purchasing staff only", "Khusus staf Sales & Marketing": "Sales & Marketing staff only", "Kirim": "Send", "Kirim Email Tes": "Send Test Email", "Kirim Notifikasi": "Send Notification", "Kirim Notifikasi ke Karyawan": "Send Notification to Employees", "Kirim Pengajuan": "Submit Request", "Kirim Pengumuman": "Send Announcement", "Kirim Tugas ke Chat": "Send Task to Chat", "Kirim ke": "Send to", "Kirim kode ke email": "Send code to email", "Kirim kode verifikasi ke email": "Send verification code to email", "Kirim sekarang": "Send now", "Kirim ulang": "Resend", "Kode": "Code", "Kode 6 digit dikirim ke": "6-digit code sent to", "Kode dikirim ke email.": "Code sent to email.", "Kode kedaluwarsa. Kirim ulang.": "Code expired. Resend.", "Kode salah.": "Wrong code.", "Komunikasi": "Communication", "Kondisi": "Condition", "Kondisi Hari Ini": "Today's Condition", "Kondisi:": "Condition:", "Kontrak s/d": "Contract until", "Kosong": "Empty", "Kurang Sehat": "Unwell", "Lama Bekerja": "Length of Service", "Lampiran": "Attachment", "Lampirkan": "Attach", "Lampirkan Tugas": "Attach Task", "Langkah Cepat": "Quick Steps", "Laporan & Grafik": "Reports & Charts", "Lembur": "Overtime", "Lembur Disetujui": "Approved Overtime", "Lewat tenggat": "Overdue", "Libur": "Day Off", "Lihat": "View", "Lihat Kalender": "View Calendar", "Lihat Profil": "View Profile", "Lihat Slip Gaji": "View Payslip", "Lihat profil": "View profile", "Lihat semua": "See all", "Lihat semua pembaruan": "See all updates", "Link (diawali https://)": "Link (starts with https://)", "Link artikel": "Article link", "Link disalin.": "Link copied.", "Link kalender aktif": "Calendar link active", "Logo di tengah": "Centered logo", "Lokasi": "Location", "Lokasi tidak tersedia — tetap bisa absen tanpa lokasi.": "Location unavailable — you can still clock in without it.", "Lokasi tidak tersedia.": "Location unavailable.", "Lupa absen pulang shift kemarin dan mau mulai shift hari ini?": "Forgot to clock out yesterday and want to start today's shift?", "Lupa password atau tidak bisa login?": "Forgot password or can't log in?", "Masuk": "In", "Masuk sebagai HR": "Log in as HR", "Melihat & mencetak kartu karyawan": "View & print employee card", "Melihat daftar aset departemen": "View department assets", "Melihat slip gaji & Take Home Pay": "View payslip & Take Home Pay", "Membaca artikel ABC Hospitality": "Read ABC Hospitality articles", "Membaca pengumuman": "Read announcements", "Membuka kamera...": "Opening camera...", "Memeriksa sensor perangkat...": "Checking device sensor...", "Memuat...": "Loading...", "Menambah, mengedit, dan mengimpor aset departemen": "Add, edit, and import department assets", "Mendekati Target": "Near Target", "Mengajukan cuti": "Request leave", "Mengajukan lembur": "Request overtime", "Menganalisis…": "Analyzing…", "Mengisi form & pengajuan lain": "Fill in forms & other requests", "Mengunggah bukti absen...": "Uploading attendance proof...", "Mengunggah foto...": "Uploading photo...", "Mengunggah gambar...": "Uploading image...", "Mengunggah video... (bisa agak lama)": "Uploading video... (may take a while)", "Menunggu": "Pending", "Menunggu HOD": "Awaiting HOD", "Menunggu HR": "Awaiting HR", "Menyimpan...": "Saving...", "Merapikan…": "Polishing…", "Minggu": "Sunday", "Mode offline": "Offline mode", "Mulai baru": "New chat", "Nama": "Name", "Nama Aset": "Asset Name", "Nama Departemen": "Department Name", "Nama Jabatan": "Position Name", "Nama Karyawan": "Employee Name", "Nama Lengkap": "Full Name", "Nama Lokasi": "Location Name", "Nama Perusahaan": "Company Name", "Nama Project": "Project Name", "Nama Properti": "Property Name", "Nama Shift": "Shift Name", "Nama Shift Baru": "New Shift Name", "Nama lengkap": "Full name", "Nama tampilan": "Display name", "Nama wajib diisi.": "Name is required.", "Nanti": "Later", "Nanti saja": "Maybe later", "Nilai": "Score", "No. BPJS Kesehatan": "BPJS Health No.", "No. BPJS Ketenagakerjaan": "BPJS Employment No.", "No. HP / WhatsApp": "Phone / WhatsApp", "Nomor Telepon": "Phone Number", "Nonaktif": "Inactive", "Notifikasi": "Notifications", "Notifikasi Absen Staf": "Staff Attendance Notifications", "Notifikasi Email": "Email Notifications", "Notifikasi Perangkat": "Device Notifications", "Notifikasi Terjadwal": "Scheduled Notifications", "Notifikasi di Aplikasi": "In-App Notifications", "Notifikasi lewat email": "Email notifications", "Notifikasi perangkat diaktifkan.": "Device notifications enabled.", "Notifikasi tidak muncul?": "Not receiving notifications?", "Panduan & FAQ": "Guide & FAQ", "Panduan Kerja": "Work Guide", "Pantauan SOP per Departemen": "SOP Monitoring per Department", "Pantauan Selaras Board": "Selaras Board Monitoring", "Password baru (kosongkan jika tidak diubah)": "New password (leave blank to keep)", "Password minimal 4 karakter.": "Password must be at least 4 characters.", "Pekerjaan dicatat.": "Work logged.", "Pekerjaan dihapus.": "Work deleted.", "Pelaku": "Actor", "Pemberitahuan tiap staf absen masuk (jam, tepat waktu/telat). Bisa ramai, bawaan: mati.": "Alert for every staff clock-in (time, on time/late). Can be noisy, default: off.", "Pemberitahuan tiap staf absen pulang beserta lama jam kerja. Bawaan: mati.": "Alert for every staff clock-out with hours worked. Default: off.", "Pencapaian": "Achievement", "Pendapatan": "Revenue", "Penerima": "Recipients", "Pengajuan": "Requests", "Pengajuan & lainnya": "Requests & more", "Pengajuan Anda langsung diteruskan ke HR untuk persetujuan final.": "Your request goes straight to HR for final approval.", "Pengajuan Anda langsung diteruskan ke HR untuk persetujuan final. Kalau disetujui, hari tersebut otomatis ditandai Cuti di jadwal.": "Your request goes straight to HR for final approval. If approved, those days are marked as Leave on the schedule.", "Pengajuan Cuti": "Leave Requests", "Pengajuan Cuti / Izin": "Leave / Permit Request", "Pengajuan Lembur": "Overtime Requests", "Pengajuan cuti, lembur, form, KPI, dan pemberitahuan sistem lain.": "Leave, overtime, form, KPI requests and other system alerts.", "Pengajuan dibatalkan.": "Request cancelled.", "Pengajuan dikirim, menunggu persetujuan HOD.": "Request sent, awaiting HOD approval.", "Pengajuan dikirim, menunggu persetujuan HR.": "Request sent, awaiting HR approval.", "Pengajuan disetujui.": "Request approved.", "Pengajuan ditolak.": "Request rejected.", "Pengajuan terkirim.": "Request sent.", "Pengajuan, pengumuman & lainnya": "Requests, announcements & more", "Pengaturan": "Settings", "Pengaturan Jadwal": "Schedule Settings", "Pengaturan Notifikasi": "Notification Settings", "Pengaturan ini berlaku untuk semua akun HR. Notifikasi yang dimatikan tidak akan dikirim sama sekali.": "These settings apply to all HR accounts. Disabled notifications will not be sent at all.", "Pengaturan ini hanya untuk akunmu. Notifikasi yang dimatikan tidak akan dikirim sama sekali.": "These settings are for your account only. Disabled notifications will not be sent at all.", "Pengeluaran": "Expenses", "Penggajian": "Payroll", "Pengingat Shift": "Shift Reminder", "Pengingat shift": "Shift reminder", "Pengumuman": "Announcements", "Pengumuman dihapus.": "Announcement deleted.", "Pengumuman terkirim.": "Announcement sent.", "Perangkat Login": "Signed-in Devices", "Perangkat ini": "This device", "Perangkat ini tidak mendukung sidik jari / Face ID.": "This device does not support fingerprint / Face ID.", "Perangkat yang sedang/pernah masuk ke akun Anda. Jika ada yang tidak dikenal, keluarkan lalu ganti password.": "Devices signed in to your account. If you see one you don't recognize, sign it out and change your password.", "Perangkat/browser ini tidak mendukung notifikasi sistem. Notifikasi tetap muncul di ikon lonceng.": "This device/browser doesn't support system notifications. They still appear under the bell icon.", "Perbarui": "Update", "Perbarui Dokumen": "Update Document", "Peringatan Absen Hari Ini": "Today's Attendance Alerts", "Periode": "Period", "Periode cuti mulai (bulan perpanjangan kontrak)": "Leave period starts (contract renewal month)", "Periode:": "Period:", "Perlu Perhatian": "Needs Attention", "Persetujuan": "Approvals", "Persetujuan Jadwal": "Schedule Approval", "Persetujuan KPI": "KPI Approval", "Persetujuan Lembur Tim": "Team Overtime Approval", "Persetujuan Tim": "Team Approvals", "Perubahan disimpan.": "Changes saved.", "Pesan": "Message", "Pesan baru dari HR dan rekan kerja.": "New messages from HR and colleagues.", "Pesan baru dari karyawan lain.": "New messages from other employees.", "Pesan gagal terkirim. Periksa koneksi lalu coba lagi.": "Message failed to send. Check your connection and try again.", "Pilih": "Select", "Pilih departemen.": "Select a department.", "Pilih jam mulai dan jam akhir untuk mengetahui berapa jam yang telah Anda lakukan.": "Pick start and end times to see how many hours you worked.", "Pilih karyawan": "Select employee", "Pilih karyawan.": "Select an employee.", "Pilih karyawan...": "Select employee...", "Pilih penerima.": "Select recipients.", "Pilih percakapan atau mulai chat baru.": "Select a conversation or start a new chat.", "Potongan": "Deductions", "Potongan Keterlambatan": "Late Deduction", "Prioritas": "Priority", "Profil": "Profile", "Profil Karyawan": "Employee Profile", "Profil Saya": "My Profile", "Profil disimpan.": "Profile saved.", "Progres": "Progress", "Properti": "Property", "Pulang": "Out", "Rabu": "Wednesday", "Rapikan dengan AI": "Polish with AI", "Rata-rata Kehadiran": "Average Attendance", "Rekam video": "Record video", "Rekap Kerja": "Work Recap", "Rendah": "Low", "Report Karyawan": "Employee Report", "Reset ke Data Contoh": "Reset to Sample Data", "Ringkas absensi saya bulan ini": "Summarize my attendance this month", "Ringkasan (opsional)": "Summary (optional)", "Ringkasan Absensi Tim": "Team Attendance Summary", "Ringkasan Bulan Ini": "This Month's Summary", "Ringkasan Penggajian": "Payroll Summary", "Ringkasan Progres Tim": "Team Progress Summary", "Riwayat": "History", "Riwayat Aktivitas": "Activity Log", "Riwayat KPI": "KPI History", "Riwayat Lembur Saya": "My Overtime History", "Riwayat Pengajuan Saya": "My Request History", "Riwayat Pengumuman": "Announcement History", "SDM": "HR", "SLIP GAJI": "PAYSLIP", "SOP & Peraturan": "SOPs & Rules", "Saat ada yang absen masuk melewati jam jadwal (termasuk info jam fleksibel).": "When someone clocks in after their scheduled time (incl. flexible-hours info).", "Saat banner diketuk": "When the banner is tapped", "Sabtu": "Saturday", "Sakit": "Sick", "Sakit / Izin": "Sick / Permit", "Sakit/Izin": "Sick/Permit", "Saklar utama. Matikan untuk berhenti menerima semua pemberitahuan.": "Master switch. Turn off to stop all notifications.", "Salin": "Copy", "Salin Link": "Copy Link", "Sambungkan ke Google Calendar": "Connect to Google Calendar", "Saran Jadwal AI": "AI Schedule Suggestion", "Saya & seluruh tim": "Me & the whole team", "Sedang": "Medium", "Sedang offline: perubahan belum bisa disimpan. Coba lagi setelah koneksi pulih.": "Offline: changes can't be saved yet. Try again once you're back online.", "Sehat": "Healthy", "Sekali, pada tanggal & jam tertentu": "Once, at a specific date & time", "Selamat datang di ABC Selaras": "Welcome to ABC Selaras", "Selasa": "Tuesday", "Selengkapnya": "More", "Selesai": "Done", "Selesai hari ini": "Done today", "Seluruh karyawan": "All employees", "Semua": "All", "Semua Departemen": "All Departments", "Semua HOD": "All HODs", "Semua Peran": "All Roles", "Semua Properti": "All Properties", "Semua Staff": "All Staff", "Semua Staff & HOD": "All Staff & HODs", "Semua Status": "All Statuses", "Semua departemen": "All departments", "Semua karyawan": "All employees", "Semua kategori": "All categories", "Semua kondisi": "All conditions", "Semua properti": "All properties", "Semua staf": "All staff", "Semua status": "All statuses", "Senin": "Monday", "Setelah semua potongan": "After all deductions", "Setiap absen masuk": "Every clock-in", "Setiap absen pulang": "Every clock-out", "Setiap bulan": "Monthly", "Setiap hari": "Daily", "Setiap minggu": "Weekly", "Setujui": "Approve", "Shift Kemarin Selesai": "Yesterday's Shift Completed", "Shift Malam Berlangsung": "Night Shift in Progress", "Sidik Jari / Face ID": "Fingerprint / Face ID", "Sidik jari / Face ID tidak bisa dipakai?": "Fingerprint / Face ID not working?", "Simpan": "Save", "Simpan Absensi": "Save Attendance", "Simpan Aturan": "Save Rules", "Simpan Jurnal": "Save Journal", "Simpan Profil": "Save Profile", "Simpan Tugas": "Save Task", "Sisa Cuti": "Remaining Leave", "Sisa Cuti Tahunan": "Remaining Annual Leave", "Sistem": "System", "Skor KPI per Departemen": "KPI Score per Department", "Slip Gaji": "Payslip", "Slip Gaji Saya": "My Payslip", "Staf": "Staff", "Staf absen telat": "Staff clocked in late", "Staf belum absen": "Staff not clocked in", "Status Aktif": "Active Status", "Status Saat Ini": "Current Status", "Status persetujuan, pengumuman HR, dan pemberitahuan sistem lain.": "Approval status, HR announcements, and other system alerts.", "Struktur Organisasi": "Organization Chart", "Struktur organisasi group belum dibuat. Hubungi HR.": "The group org chart hasn't been created yet. Contact HR.", "Sudah mau mulai shift berikutnya?": "Ready to start your next shift?", "Susun Otomatis dari Data Karyawan": "Auto-build from Employee Data", "Tambah": "Add", "Tambah Akun HR": "Add HR Account", "Tambah Artikel": "Add Article", "Tambah Artikel Baru": "Add New Article", "Tambah Banner": "Add Banner", "Tambah Foto": "Add Photo", "Tambah Lokasi": "Add Location", "Tambah ke Board": "Add to Board", "Tambahkan ke Google Calendar": "Add to Google Calendar", "Tampil sesaat ketika aplikasi dibuka di HP &amp; aplikasi Android/iPhone. Di web (laptop) tetap logo standar. Bisa diganti logo, maskot, atau poster acara.": "Shown briefly when the app opens on phones &amp; the Android/iPhone app. On the web (laptop) the standard logo is always used. Can be a logo, mascot, or event poster.", "Tampilkan di dashboard": "Show on dashboard", "Tampilkan jadwal shift, libur/cuti, tenggat tugas, dan agenda di Google Calendar. Ter-update otomatis.": "Show shifts, days off/leave, task deadlines, and agenda in Google Calendar. Updates automatically.", "Tandai semua dibaca": "Mark all as read", "Tandai sudah dibaca": "Mark as read", "Tanggal": "Date", "Tanggal Bergabung": "Join Date", "Tanggal Lahir": "Date of Birth", "Tanggal Mulai": "Start Date", "Tanggal Selesai": "End Date", "Tanggal selesai tidak boleh sebelum tanggal mulai.": "End date cannot be before start date.", "Tanggal tiap bulan": "Day of month", "Tanpa keterangan": "No notes", "Tanya apa saja soal jadwal, cuti, absensi, SOP, atau cara memakai aplikasi. Jawaban saya berdasarkan data akun Anda.": "Ask anything about schedules, leave, attendance, SOPs, or how to use the app. My answers are based on your account data.", "Tarif Potongan per Menit Telat (Rp)": "Deduction Rate per Late Minute (Rp)", "Teks tombol (opsional)": "Button text (optional)", "Telat": "Late", "Telepon": "Phone", "Tenggat": "Due Date", "Tepat waktu": "On time", "Terakhir diperbarui": "Last updated", "Terapkan": "Apply", "Tercapai": "Achieved", "Terkirim": "Sent", "Terlalu banyak percobaan.": "Too many attempts.", "Terpakai": "Used", "Tersambung Google": "Linked to Google", "Tes Koneksi AI": "Test AI Connection", "Tidak ada karyawan.": "No employees.", "Tidak ada notifikasi.": "No notifications.", "Tidak ada pengajuan yang menunggu.": "No pending requests.", "Tidak ada peringatan hari ini.": "No alerts today.", "Tidak ada tugas aktif.": "No active tasks.", "Tidak bisa mengakses kamera. Izinkan akses kamera untuk situs ini di pengaturan browser, lalu coba lagi.": "Can't access the camera. Allow camera access for this site in browser settings, then try again.", "Tidak melakukan apa-apa": "Do nothing", "Tim": "Team", "Tim Saya": "My Team", "Tinggi": "High", "Tinjau": "Review", "Tipe": "Type", "Tolak": "Reject", "Toleransi Keterlambatan (menit)": "Late Tolerance (minutes)", "Total Aset": "Total Assets", "Total Menit Telat": "Total Late Minutes", "Total Pendapatan": "Total Revenue", "Total Potongan": "Total Deductions", "Total Telat": "Total Late", "Tugas": "Tasks", "Tugas & Aktivitas": "Tasks & Activities", "Tugas & Kerja": "Tasks & Work", "Tugas HR (pribadi)": "HR Tasks (personal)", "Tugas Selaras Board": "Selaras Board Tasks", "Tugas Selesai": "Tasks Done", "Tugas baru dari HR/HOD dan pembaruan tugasmu.": "New tasks from HR/HOD and updates to your tasks.", "Tugas baru dibuat atau diselesaikan oleh karyawan.": "Tasks created or completed by employees.", "Tugas di kolom": "Tasks in the column", "Tugas dihapus.": "Task deleted.", "Tugas saya": "My tasks", "Tugaskan ke": "Assign to", "Tulis Rekap Kerja hari ini dulu sebelum absen pulang.": "Write today's Work Recap before clocking out.", "Tulis pertanyaan…": "Type a question…", "Tulis pesan...": "Write a message...", "Tunggu sebentar sebelum kirim ulang.": "Wait a moment before resending.", "Tutup": "Close", "Uang Makan": "Meal Allowance", "Ubah": "Change", "Ubah Profil": "Edit Profile", "Ubah Tugas": "Edit Task", "Umum (semua departemen)": "General (all departments)", "Unduh APK Android": "Download Android APK", "Unduh Belakang (PNG)": "Download Back (PNG)", "Unduh Data (Excel)": "Download Data (Excel)", "Unduh Depan (PNG)": "Download Front (PNG)", "Unduh Excel": "Download Excel", "Unduh Grafik (PNG)": "Download Chart (PNG)", "Unduh PDF": "Download PDF", "Unduh Slip (PDF)": "Download Slip (PDF)", "Unduh Template": "Download Template", "Unggah gambar": "Upload image", "Untuk HOD": "For HODs", "Untuk HR": "For HR", "Untuk seluruh karyawan (berlaku untuk semua akun HR).": "For all employees (applies to all HR accounts).", "Urungkan": "Undo", "Urutan di sini = urutan tampil di dashboard.": "The order here = the order shown on the dashboard.", "Username tidak boleh kosong.": "Username cannot be empty.", "Verifikasi": "Verify", "Verifikasi & Kirim Absen": "Verify & Submit Attendance", "Verifikasi bahwa email ini milikmu:": "Verify that this email is yours:", "Verifikasi email di Profil untuk mengaktifkan.": "Verify your email in Profile to enable.", "Verifikasi email dulu untuk mengaktifkan.": "Verify your email first to enable.", "Verifikasi:": "Verification:", "Versi baru aplikasi tersedia.": "A new app version is available.", "Versi di perangkat ini": "Version on this device", "Video siap dikirim": "Video ready to send", "Wajib": "Required", "Wajib verifikasi identitas saat absen (sidik jari / Face ID, atau kode email)": "Require identity verification at clock-in (fingerprint / Face ID, or email code)", "Waktu": "Time", "Waktu kirim": "Send time", "Yang Baru": "What's New", "atau": "or", "atau pakai username": "or use username", "e-ID CARD KARYAWAN": "EMPLOYEE e-ID CARD", "hari tanpa keterangan": "days without notice", "karyawan ABC Hospitality Group.": "employees of ABC Hospitality Group.", "kembalikan ke HR Department.": "return it to the HR Department.", "otomatis terhapus 30 hari setelah selesai.": "deleted automatically 30 days after completion.", "untuk membuat dari data karyawan, lalu rapikan.": "to build from employee data, then tidy up.", "untuk memulai chat atau membuat grup.": "to start a chat or create a group.", "untuk mulai mendata inventaris departemen.": "to start recording department inventory."};/*/I18N-EN*/
 /* ---------------------------- RENDER: PENGUMUMAN ---------------------------- */
 function renderAnnouncementsPage(){
   if(SESSION.role==='hr') return renderAnnouncementComposeCard() + renderAnnouncementHistoryCard();
@@ -11500,26 +11599,18 @@ function myActivityItems(){
     var byDay = (DB.attendance[ym] && DB.attendance[ym][SESSION.empId]) || {};
     Object.keys(byDay).forEach(function(day){
       var rec = byDay[day];
-      var y = parseInt(ym.slice(0,4),10), mo = parseInt(ym.slice(5,7),10);
-      function stamp(time){
-        var hh = parseInt(time.slice(0,2),10), mm = parseInt(time.slice(3,5),10);
-        return new Date(y, mo-1, parseInt(day,10), hh, mm).getTime();
-      }
       function geoText(g){
         if(!g) return '';
         return g.withinRange ? ' · Di lokasi '+g.name : ' · DI LUAR JANGKAUAN (terdekat '+g.name+', '+g.distance+' m)';
       }
       if(rec.checkIn){
         var m = getMatchDay(SESSION.empId, ym, parseInt(day,10));
-        /* waktu asli (ISO) bila ada; shift malam yang masuk setelah 00:00 jatuh di hari berikutnya */
-        var tsIn = rec.checkInAt ? Date.parse(rec.checkInAt) : stamp(rec.checkIn);
-        if(!rec.checkInAt && m.sched && schedCrossesMidnight(m.sched) && timeToMinutes(rec.checkIn) < timeToMinutes(m.sched.start) - 360) tsIn += 86400000;
+        var tsIn = attInMs(ym+'-'+pad2(parseInt(day,10)), rec, m.sched);
         items.push({ts:tsIn, kind:'absen', warn:(m.lateMinutes>0 || (rec.checkInGeo && !rec.checkInGeo.withinRange)),
           text:'Absen masuk pukul '+rec.checkIn+(m.lateMinutes>0?' · Telat '+m.lateMinutes+' menit':(m.flexLateRaw ? ' · Masuk +'+m.flexLateRaw+' menit, '+fmtTargetLbl(m.flex && m.flex.targetMin)+' terpenuhi' : ' · Tepat waktu'))+geoText(rec.checkInGeo)});
       }
       if(rec.checkOut){
-        var tsOut = rec.checkOutAt ? Date.parse(rec.checkOutAt) : stamp(rec.checkOut);
-        if(!rec.checkOutAt && rec.checkIn && timeToMinutes(rec.checkOut) < timeToMinutes(rec.checkIn)) tsOut += 86400000;   /* pulang lewat 00:00 */
+        var tsOut = attOutMs(ym+'-'+pad2(parseInt(day,10)), rec, ((DB.schedules[ym]||{})[SESSION.empId]||{})[parseInt(day,10)]);
         items.push({ts:tsOut, kind:'absen', warn:!!(rec.checkOutGeo && !rec.checkOutGeo.withinRange),
           text:'Absen pulang pukul '+rec.checkOut+geoText(rec.checkOutGeo)+(rec.checkOutNote?' · Catatan: '+rec.checkOutNote:'')});
       }
@@ -11832,10 +11923,6 @@ var WIDGET_KINDS = [
 function widgetPlugin(){
   try{ return (isNativeApp() && window.Capacitor.Plugins && window.Capacitor.Plugins.SelarasWidget) || null; }catch(e){ return null; }
 }
-function widgetTs(iso, hm, addDay){
-  var m = hmToMin(hm); if(m===null || isNaN(m)) return 0;
-  return new Date(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10)+(addDay?1:0), Math.floor(m/60), m%60, 0).getTime();
-}
 function widgetApprovals(){
   var rows = [], cnt = function(arr, f){ return (arr||[]).filter(f).length; };
   var add = function(l, n, v){ rows.push({l:l, n:n, v:v}); };
@@ -11891,9 +11978,7 @@ function widgetPayload(now){
   } else {
     var ad = attendanceDayFor(me, now), md = getMatchDay(me, ad.ym, ad.day), at = md.att;
     if(at && at.checkIn){
-      var night = schedCrossesMidnight(md.sched) && timeToMinutes(at.checkIn) < timeToMinutes(md.sched.start) - 360;
-      var inMs = widgetTs(ad.iso, at.checkIn, night), outMs = at.checkOut ? widgetTs(ad.iso, at.checkOut, night) : 0;
-      if(outMs && outMs < inMs) outMs += 86400000;
+      var inMs = attInMs(ad.iso, at, md.sched), outMs = attOutMs(ad.iso, at, md.sched);
       out.timer = {d:ad.iso, i:inMs, o:outMs, tg:targetMinFor(me, ad.iso)};
     }
   }
@@ -12108,12 +12193,13 @@ function shiftRemPlan(empId, nowMs){
 }
 function shiftReminderSync(){
   if(!SESSION.role || SESSION.role==='hr' || !SESSION.empId || !STATE.loaded) return;
-  var nowMs = Date.now(), today = todayISO(), att = wrTodayAtt(), checked = !!(att && att.checkIn);
+  var nowMs = Date.now(), today = todayISO();
   var allowed = notifAllowed({type:'emp', empId:SESSION.empId}, 'shift');
-  var plan = shiftRemPlan(SESSION.empId, nowMs).filter(function(p){ return !(p.iso===today && checked); });
+  /* shift yang sudah diabsen (termasuk datang awal sebelum 00:00) tidak perlu diingatkan */
+  var plan = shiftRemPlan(SESSION.empId, nowMs).filter(function(p){ var a = ((DB.attendance[p.iso.slice(0,7)]||{})[SESSION.empId]||{})[+p.iso.slice(8,10)]; return !(a && a.checkIn); });
   var ln = nativeLocalNotif();
   if(ln && isNativeApp()){
-    var key = SESSION.empId+'|'+allowed+'|'+checked+'|'+plan.map(function(p){ return p.iso+p.start; }).join(',');
+    var key = SESSION.empId+'|'+allowed+'|'+plan.map(function(p){ return p.iso+p.start; }).join(',');
     if(STATE.shiftRemKey!==key){
       STATE.shiftRemKey = key;
       var base = new Date(nowMs); base.setHours(12,0,0,0); var ids = [];
@@ -12142,12 +12228,7 @@ function shiftReminderSync(){
   });
 }
 
-/* ---------------------------- PENGINGAT 8 JAM & KIRIM NOTIFIKASI (HR) ---------------------------- */
-function wrTodayAtt(){
-  if(!SESSION.empId) return null;
-  var t = todayParts(), a = DB.attendance && DB.attendance[t.ym] && DB.attendance[t.ym][SESSION.empId];
-  return a ? a[t.day] || null : null;
-}
+/* ---------------------------- PENGINGAT ABSEN PULANG & KIRIM NOTIFIKASI (HR) ---------------------------- */
 function wrNativeId(iso){ return parseInt(String(iso||todayISO()).replace(/-/g,''),10) % 2000000000; }
 function workReminderSync(){
   if(!SESSION.role || SESSION.role==='hr' || !SESSION.empId || !STATE.loaded) return;
@@ -12161,8 +12242,11 @@ function workReminderSync(){
     return;
   }
   var wrTg = targetMinFor(SESSION.empId, iso), wrL = fmtTargetLbl(wrTg);
-  var hm = String(a.checkIn).split(':'), due = new Date(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10)); due.setHours(+hm[0]||0, (+hm[1]||0) + wrTg, 0, 0);
-  if(act.prev && (+hm[0]||0) < 12) due.setDate(due.getDate()+1);   /* masuk setelah 00:00 utk shift malam kemarin */
+  /* jatuh tempo = jam kerja terpenuhi, tapi tidak sebelum jadwal shift selesai (datang awal bukan alasan pulang awal) */
+  var wrS = ((DB.schedules[act.ym]||{})[SESSION.empId]||{})[act.day] || null, wrSp = schedSpan(wrS), wrIn = attInAbs(a, wrS);
+  var dueMs = attInMs(iso, a, wrS) + wrTg*60000;
+  if(wrSp && wrIn >= wrSp.start - 240 && wrIn < wrSp.end) dueMs = Math.max(dueMs, attStampMs(iso, '', wrSp.end));
+  var due = new Date(dueMs);
   var key = iso+'_'+a.checkIn+'_'+wrTg;
   if(STATE.wrKey!==key){
     STATE.wrKey = key;
@@ -12443,7 +12527,7 @@ function renderDailyTaskQuick(){
   if(!SESSION.empId) return '';
   var emp = getEmployee(SESSION.empId); if(!emp) return '';
   var k = resolveDailyDept(emp.department); if(!k) return '';
-  var pr = dailyProgress(emp.id, todayISO(), emp.department);
+  var pr = dailyProgress(emp.id, shiftDayISO(emp.id), emp.department);
   return '<button type="button" class="card daily-quick" data-action="nav" data-view="daily-tasks" style="width:100%;text-align:left;cursor:pointer;border:none;display:flex;align-items:center;gap:14px;">'+
     '<span style="width:46px;height:46px;border-radius:12px;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;">'+iconSvg('clipboard',22)+'</span>'+
     '<span style="flex:1;min-width:0;"><span style="font-weight:700;display:block;">Tugas Harian '+escapeHtml(emp.department||'')+'</span>'+
@@ -12458,7 +12542,7 @@ function renderDailyTasksPage(){
   if(!emp) return '<div class="card empty-state">Data tidak ditemukan.</div>';
   var k = resolveDailyDept(emp.department);
   if(!k) return '<div class="card empty-state" style="padding:24px;">Belum ada daftar Tugas Harian untuk departemen "'+escapeHtml(emp.department||'-')+'". Hubungi HR untuk menambahkannya.</div>';
-  var tpl = DB.dailyTasks[k], items = tpl.items||[], date = todayISO(), done = dailyChecksDone(emp.id, date);
+  var tpl = DB.dailyTasks[k], items = tpl.items||[], dtDay = attendanceDayFor(emp.id), date = dtDay.iso, done = dailyChecksDone(emp.id, date);
   var pr = dailyProgress(emp.id, date, emp.department);
   var rows = items.map(function(it){
     var on = !!done[it.id];
@@ -12474,16 +12558,15 @@ function renderDailyTasksPage(){
       '<div class="card-title" style="margin:0;">'+escapeHtml(tpl.title||('Tugas Harian '+k))+'</div>'+
       '<span class="badge '+(pr.pct===100?'badge-success':'badge-info')+'">'+pr.done+'/'+pr.total+' · '+pr.pct+'%</span>'+
     '</div>'+
-    '<div class="muted" style="font-size:12.5px;margin:4px 0 12px;">'+formatDateID(date)+' · Centang tugas yang sudah selesai. Daftar ini otomatis tersetel ulang setiap hari.</div>'+
+    '<div class="muted" style="font-size:12.5px;margin:4px 0 12px;">'+formatDateID(date)+shiftDayNote(dtDay)+' · Centang tugas yang sudah selesai. Daftar ini mulai baru di setiap shift.</div>'+
     '<div class="dt-list">'+rows+'</div>'+
   '</div>'+teamHtml;
 }
 function renderDailyTaskTeam(hodEmp){
   var team = getTeamForHod(SESSION.empId).filter(function(e){ return e.id!==SESSION.empId; });
   if(!team.length) return '';
-  var date = todayISO();
   var rows = team.map(function(e){
-    var pr = dailyProgress(e.id, date, e.department);
+    var pr = dailyProgress(e.id, shiftDayISO(e.id), e.department);
     return '<div class="dev-row"><div class="dev-main"><div class="dev-name">'+escapeHtml(e.name)+'</div>'+
       '<div class="dev-meta">'+pr.done+'/'+pr.total+' tugas selesai</div></div>'+
       '<span class="badge '+(pr.total && pr.pct===100?'badge-success':'badge-neutral')+'">'+pr.pct+'%</span></div>';
@@ -12494,11 +12577,10 @@ function renderDailyTaskTeam(hodEmp){
 function renderDailyTasksAdmin(){
   dailyTasksSeedIfEmpty();
   var depts = Object.keys(DB.dailyTasks);
-  var date = todayISO();
   var cards = depts.map(function(dept){
     var tpl = DB.dailyTasks[dept], items = tpl.items||[];
     var emps = (DB.employees||[]).filter(function(e){ return e.active!==false && resolveDailyDept(e.department)===dept; });
-    var avg = emps.length ? Math.round(emps.reduce(function(s,e){ return s + dailyProgress(e.id, date, e.department).pct; },0)/emps.length) : 0;
+    var avg = emps.length ? Math.round(emps.reduce(function(s,e){ return s + dailyProgress(e.id, shiftDayISO(e.id), e.department).pct; },0)/emps.length) : 0;
     return '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">'+
       '<div><b>'+escapeHtml(dept)+'</b><div class="muted" style="font-size:12px;">'+items.length+' tugas · '+emps.length+' karyawan'+(emps.length?' · rata-rata '+avg+'% hari ini':'')+'</div></div>'+
       '<button class="btn btn-ghost btn-sm" data-action="dt-edit" data-dept="'+escapeHtml(dept)+'">Edit Tugas</button></div></div>';
@@ -13440,13 +13522,17 @@ var RK_COLORS = {done:'#22B07D', doing:'#F59E0B', todo:'#94A3B8', pending:'#8BC3
 var RK_PRIO_COLORS = {tinggi:'#EF4444', normal:'#F59E0B', rendah:'#374BFF'};
 var REKAP_PRIO = [['tinggi','Tinggi'],['normal','Sedang'],['rendah','Rendah']];
 function rekapLabel(list, k){ var f = list.filter(function(x){ return x[0]===k; })[0]; return f ? f[1] : k; }
-function rekapDateOf(t){ return t.due || String(t.createdAt||'').slice(0,10); }
+function rekapDateOf(t){
+  if(t.due) return t.due;
+  var d = new Date(t.createdAt||''); return isNaN(d) ? String(t.createdAt||'').slice(0,10) : attDayParts(d).iso;   /* tanggal lokal, bukan UTC */
+}
 function rekapWeek(iso){ return 'Minggu '+Math.ceil((parseInt(String(iso).slice(8,10),10)||1)/7); }
 function rekapEntries(ownerId, ym){
   return todosOf(ownerId).filter(function(t){ return rekapDateOf(t).slice(0,7)===ym; })
     .sort(function(a,b){ return rekapDateOf(b).localeCompare(rekapDateOf(a)) || (b.createdAt||'').localeCompare(a.createdAt||''); });
 }
-function rekapTodayEntries(ownerId){ var d = todayISO(); return todosOf(ownerId).filter(function(t){ return rekapDateOf(t)===d; }); }
+/* pekerjaan untuk shift yang sedang berjalan: shift malam mencakup tanggal mulai shift + tanggal setelah 00:00 */
+function rekapTodayEntries(ownerId){ var ds = shiftDayList(getEmployee(ownerId) ? ownerId : null); return todosOf(ownerId).filter(function(t){ return ds.indexOf(rekapDateOf(t))!==-1; }); }
 function rekapViewOwner(){
   var scope = todoMonitorScope();
   if(STATE.rekapEmp==='__all' && scope.length) return '__all';
@@ -13564,7 +13650,7 @@ function renderRekapTab(){
     scope.map(function(e){ return '<option value="'+e.id+'"'+(e.id===owner?' selected':'')+'>'+escapeHtml(e.name)+'</option>'; }).join('')+'</select>' : '';
   var form = mine ? '<details class="card bd-add no-print"><summary>+ Catat Pekerjaan</summary>'+
     
-    '<div class="form-row"><div class="form-group"><label>Tanggal</label><input type="date" id="rk_date" value="'+todayISO()+'"></div>'+
+    '<div class="form-row"><div class="form-group"><label>Tanggal</label><input type="date" id="rk_date" value="'+shiftDayISO(SESSION.empId)+'"></div>'+
     '<div class="form-group"><label>Prioritas</label><select id="rk_prio">'+REKAP_PRIO.map(function(p){ return '<option value="'+p[0]+'"'+(p[0]==='normal'?' selected':'')+'>'+p[1]+'</option>'; }).join('')+'</select></div>'+
     '<div class="form-group"><label>Status</label><select id="rk_status">'+REKAP_STATUS.map(function(p){ return '<option value="'+p[0]+'">'+p[1]+'</option>'; }).join('')+'</select></div></div>'+
     '<div class="form-group"><label>Uraian Pekerjaan</label><input type="text" id="rk_title" placeholder="Contoh: Desain announcement sosmed"></div>'+
@@ -14815,6 +14901,11 @@ function assetScanHandle(raw){
 var APP_PUBLIC_URL = 'https://abcselaras.my.id/web/';
 var APK_DOWNLOAD_URL = 'https://github.com/choirulefendy-blip/selarasabc/releases/download/apk-terbaru/app-debug.apk';
 var APP_CHANGELOG = [
+  {date:'2026-12-26', items:[
+    'Shift melewati 00.00: absen, timer, status kerja, Tugas Harian, dan Rekap Kerja tetap di tanggal mulai shift; setelah absen pulang, shift yang selesai masih tampil dulu sebelum pindah ke shift berikutnya',
+    'Datang lebih awal untuk shift mulai 00.00 (misalnya absen 23.45) dicatat di tanggal shift-nya',
+    'Target jam kerja, pengingat pulang, lembur, laporan, dan widget mengikuti durasi shift di jadwal, bukan selalu 8 jam'
+  ]},
   {date:'2026-11-01', items:[
     'Jatah cuti tahunan 12 hari per periode kontrak (Juni–Mei), sisa hangus; tampil di halaman Cuti & persetujuan',
     'Hari cuti/sakit/izin yang disetujui tidak lagi terhitung Alpha di laporan; pola mingguan tidak menimpa cuti',
@@ -14832,7 +14923,7 @@ var APP_CHANGELOG = [
     'Kamera absen: panduan siluet wajah & bahu, label Absen Masuk/Pulang + jam berjalan, "Posisikan tubuh tegap dan wajah menghadap ke kamera"',
     'Akses HR untuk karyawan: login pakai akun sendiri, nama & foto tetap, bisa pindah Mode HR / Mode Karyawan. Semua akun HR kini tampil dengan nama orangnya (tugas, notifikasi, chat, log)',
     'Impor Paket Dokumen (HR): SOP, Job Description, Flowchart, Template & Struktur Organisasi sekaligus; kategori dokumen baru, flowchart bergambar langkah, isi panjang bisa diringkas',
-    'Jam fleksibel (Marketing, Sales, Finance, Accounting, Purchasing): masuk telat tidak dihitung telat bila bekerja 8 jam; lebihnya tercatat lembur. Departemen bisa diatur HR di Pengaturan',
+    'Jam fleksibel (Marketing, Sales, Finance, Accounting, Purchasing): masuk telat tidak dihitung telat bila jam kerja di jadwalnya terpenuhi (paling banyak 8 jam); lebihnya tercatat lembur. Departemen bisa diatur HR di Pengaturan',
     'Selaras Board: satu board bersama per departemen (filter Semua anggota / Tugas saya / per orang)',
     'Selaras Board: HOD/HR bisa mengatur kategori (nama, warna, urutan, tambah/hapus kolom)',
     'Selaras Board: ubah tugas (judul, catatan, status, tenggat, prioritas, penerima, project)',
@@ -14862,7 +14953,7 @@ var APP_CHANGELOG = [
     'Notifikasi iPhone lewat aplikasi yang dipasang dari Safari',
     'SOP & Peraturan, Struktur Organisasi, e-ID Card, edit Profil HR',
     'Rekap kerja saat Absen Pulang memakai form seperti Selaras Board',
-    'Pengingat "Sudah 8 jam kerja" dan notifikasi tetap masuk saat aplikasi di latar belakang',
+    'Pengingat absen pulang saat jam kerja sesuai jadwal terpenuhi, dan notifikasi tetap masuk saat aplikasi di latar belakang',
     'Perbaikan: sidebar HP bisa di-scroll, periode bulan default, panel notifikasi tidak tertumpuk banner'
   ]},
   {date:'2026-10-30', items:['Rekap Kerja baru: ringkasan % tuntas, Status per PIC, tabel dengan Edit/Hapus, status Batal, pilihan Semua tim']},
@@ -14899,7 +14990,8 @@ var FAQ_ITEMS = [
     'Buka <b>Absen</b>, lalu isi <b>Rekap Kerja</b> hari ini (wajib, minimal satu pekerjaan).',
     'Ambil foto, ketuk <b>Kirim Absen</b>, lalu verifikasi.',
     'Rekap kerja otomatis masuk ke <b>Selaras Board &rarr; Rekap Kerja</b>.',
-    'Lewat 9 jam kerja dihitung lembur &mdash; ajukan lewat <b>Ajukan Lembur</b> agar disetujui.']},
+    'Target jam kerja mengikuti jadwal shift kamu. Shift 8 jam ke bawah: lewat 1 jam dari durasi shift dihitung lembur (shift 5 jam &rarr; lewat 6 jam). Shift 9 jam ke atas: lewat durasi shift. Ajukan lewat <b>Ajukan Lembur</b> agar disetujui.',
+    'Shift melewati 00.00 tetap dicatat di tanggal mulai shift. Buka <b>Absen</b> seperti biasa saat pulang.']},
   {sec:'Absensi', q:'Sidik jari / Face ID tidak bisa dipakai?', roles:['staff','hod'], steps:[
     'Pada langkah verifikasi, pilih <b>Kirim kode ke email</b>.',
     'Buka email kamu, salin <b>kode 6 digit</b> (berlaku 10 menit), lalu ketuk <b>Verifikasi &amp; Kirim Absen</b>.',
@@ -14917,7 +15009,7 @@ var FAQ_ITEMS = [
     'Status dan hasilnya muncul di lonceng notifikasi. Hari yang disetujui tercatat Cuti/Sakit/Izin di jadwal (bukan Alpha).',
     'Jatah cuti tahunan <b>12 hari</b> per periode kontrak (Juni&ndash;Mei); sisa jatah tampil di halaman Pengajuan Cuti.']},
   {sec:'Pengajuan', q:'Bagaimana mengajukan lembur?', roles:['staff','hod'], steps:[
-    'Buka <b>Menu &rarr; Pengajuan &rarr; Pengajuan Lembur</b> (atau tombol <b>Ajukan Lembur</b> di Beranda setelah lewat 9 jam).',
+    'Buka <b>Menu &rarr; Pengajuan &rarr; Pengajuan Lembur</b> (atau tombol <b>Ajukan Lembur</b> di Beranda saat timer kerja sudah masuk lembur).',
     'Isi tanggal, jam mulai &amp; selesai, dan uraian pekerjaan.',
     'Ketuk <b>Ajukan</b>; tunggu persetujuan HOD lalu HR.']},
   {sec:'Untuk HOD', q:'Bagaimana mengatur jadwal tim?', roles:['hod'], steps:[
@@ -17066,11 +17158,11 @@ document.addEventListener('click', function(e){
     DB.workStatus = DB.workStatus || {};
     var curEff = workStatusEffective(wsUid);
     if(curEff && curEff.k === wsK){
-      DB.workStatus[wsUid] = {k:'off', date:todayISO(), at:new Date().toISOString()};
+      DB.workStatus[wsUid] = {k:'off', date:shiftDayISO(SESSION.empId), at:new Date().toISOString()};
       render();
       saveDB().then(function(){ toast('Status dinonaktifkan.'); });
     } else {
-      DB.workStatus[wsUid] = {k:wsK, date:todayISO(), at:new Date().toISOString()};
+      DB.workStatus[wsUid] = {k:wsK, date:shiftDayISO(SESSION.empId), at:new Date().toISOString()};
       render();
       saveDB().then(function(){ toast('Status diubah: '+wsMeta.label); });
     }
@@ -19695,7 +19787,7 @@ document.addEventListener('click', function(e){
     else { rpaSt.accepted = true; render(); }
   } else if(action==='dt-toggle'){
     if(!SESSION.empId) return;
-    dailyToggle(SESSION.empId, todayISO(), el.getAttribute('data-id'));
+    dailyToggle(SESSION.empId, shiftDayISO(SESSION.empId), el.getAttribute('data-id'));
     saveDB(true); render();
   } else if(action==='dt-edit'){
     if(SESSION.role!=='hr') return;
@@ -19789,6 +19881,10 @@ document.addEventListener('click', function(e){
     logActivity((asId?'Mengubah':'Menambahkan')+' artikel "'+asTitle+'".');
     closeModal();
     saveDB().then(function(){ toast('Artikel disimpan.'); render(); });
+  } else if(action==='ck-new-shift'){
+    resetCheckinDraft();
+    CHECKIN_DRAFT.newShift = todayISO();
+    render();
   } else if(action==='submit-checkin'){
     var ckType = el.getAttribute('data-type');
     if(!CHECKIN_DRAFT.photoDataUrl){ toast('Ambil foto selfie dulu.'); return; }
@@ -19799,13 +19895,8 @@ document.addEventListener('click', function(e){
     var empIdCk = SESSION.empId;
     var nowCk = new Date();
     /* shift malam: setelah 00:00 absen tetap masuk ke catatan tanggal mulai shift */
-    var aDayCk = attendanceDayFor(empIdCk, nowCk);
-    var rkShiftEntries = function(){
-      var seen = {}, out = [];
-      rekapTodayEntries(empIdCk).concat(aDayCk.prev ? todosOf(empIdCk).filter(function(t){ return rekapDateOf(t)===aDayCk.iso; }) : [])
-        .forEach(function(t){ if(t && !seen[t.id]){ seen[t.id] = 1; out.push(t); } });
-      return out;
-    };
+    var aDayCk = checkinDayFor(empIdCk, nowCk);
+    var rkShiftEntries = function(){ return rekapTodayEntries(empIdCk); };
     var rkLines = ckType==='out' ? ckrkEntries() : [];
     if(ckType==='out' && !rkLines.length && !rkShiftEntries().length){ toast('Tulis Rekap Kerja hari ini dulu sebelum absen pulang.'); return; }
     if(fakeGpsDetectOn() && CHECKIN_DRAFT.mock && CHECKIN_DRAFT.mock.strong){ toast('Absen diblokir: terdeteksi Fake GPS. Matikan aplikasi pemalsu lokasi lalu coba lagi.'); return; }
@@ -19836,7 +19927,7 @@ document.addEventListener('click', function(e){
         if(draftVerify) rec.checkOutVerify = draftVerify;
         rec.checkOut = timeCk; rec.checkOutAt = nowCk.toISOString(); rec.checkOutLoc = draftLoc; rec.checkOutHasPhoto = true;
         rec.checkOutPhotoKey = result.key; rec.checkOutPhotoUrl = result.url;
-        var rkToday = todayISO();
+        var rkToday = aDayCk.iso;   /* rekap mengikuti tanggal shift */
         rkLines.forEach(function(e){ addRekapEntry(empIdCk, {title:e.title, note:e.note, priority:e.priority, status:e.status, date:rkToday, source:'absen-pulang'}); });
         var rkAll = rkShiftEntries();
         rec.rekapCount = rkAll.length;

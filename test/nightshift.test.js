@@ -50,7 +50,9 @@ function setNow(w, y, mo, d, h, mi){
   ok(ad.day===21 && !ad.prev, '12:30 tgl 21: lewat batas, kembali ke hari baru');
   A[20].checkOut='07:01';
   ad=w.attendanceDayFor('E1', new R(2026,11,21,8,0));
-  ok(ad.day===21, 'setelah absen pulang, absen berikutnya untuk hari baru');
+  ok(ad.day===20 && ad.prev && ad.done, 'baru absen pulang 07:01: pukul 08:00 shift yang selesai masih tampil (tidak loncat ke hari kosong)');
+  ad=w.attendanceDayFor('E1', new R(2026,11,21,13,30));
+  ok(ad.day===21 && !ad.prev, '13:30: absen berikutnya untuk hari baru');
   delete A[20].checkOut;
 
   console.log('\n[2. Telat masuk shift malam setelah 00:00]');
