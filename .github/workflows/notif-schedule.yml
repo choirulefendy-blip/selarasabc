@@ -20,9 +20,3 @@ jobs:
           node-version: 22
       - name: Kirim notifikasi yang jatuh tempo
         run: node scripts/run-schedules.mjs
-      - name: Perbarui artikel abchospitality.co.id
-        if: always()
-        continue-on-error: true
-        env:
-          ARTICLE_FETCH_KEY: ${{ secrets.ARTICLE_FETCH_KEY }}
-        run: node scripts/fetch-articles.mjs

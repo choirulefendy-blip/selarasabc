@@ -240,6 +240,8 @@ export async function main() {
   const h = { apikey: ANON, Authorization: 'Bearer ' + ANON };
   // Tulis hanya bila data belum berubah sejak dibaca. Kalau ada yang absen/menyimpan di sela itu,
   // baca ulang dan hitung ulang: script ini tidak boleh menimpa absen yang baru masuk.
+  // CEK SAJA (branch sementara): hanya jumlah, tidak menulis apa pun
+  { const j = await readJournal(h, Date.now()); console.log('CEK jumlah baris cadangan: ' + j.length + ' (hasil pemulihan ' + j.filter((x) => x.rec && x.rec.restored).length + ', dari aplikasi ' + j.filter((x) => x.rec && !x.rec.restored).length + ')'); return; }
   let sent = [];
   let photos = [], restored = [];
   try { photos = await readPhotos(h, Date.now()); } catch (e) { console.log('Lewati cek foto (' + e.message + ')'); }
