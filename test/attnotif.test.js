@@ -51,7 +51,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
   var r=mod.runAttMissing(x, t0+35*60000);
   var hr=r.filter(function(q){ return q.empId==='hr'; })[0], hod=r.filter(function(q){ return q.empId==='H1'; })[0];
   ok(hr && /2 staf/.test(hr.text) && /Andi/.test(hr.text) && /Budi/.test(hr.text) && !/Cici/.test(hr.text), 'HR: 1 notifikasi berisi daftar staf belum absen (yang sudah absen tidak)');
-  ok(hod && r.some(function(q){ return q.empId==='A' && /belum absen masuk/.test(q.text); }), 'HOD & staf ybs diberi tahu');
+  ok(hod && r.some(function(q){ return q.empId==='A' && /belum tercatat/.test(q.text); }), 'HOD & staf ybs diberi tahu');
   ok(mod.runAttMissing(x, t0+45*60000).length===0, 'tidak dikirim dua kali');
   var y=db(); y.notifPrefs={hr:{attMissing:false}}; ok(!mod.runAttMissing(y, t0+35*60000).some(function(q){ return q.empId==='hr'; }), 'menghormati pengaturan "Staf belum absen"');
   console.log('\nHasil: '+pass+' lulus, '+fail+' gagal'); process.exit(fail?1:0);

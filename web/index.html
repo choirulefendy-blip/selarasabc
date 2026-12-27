@@ -364,6 +364,7 @@
   .chg{margin-bottom:8px;}
   .chg-date{font-size:12px;font-weight:700;color:var(--primary);margin-bottom:2px;}
   .chg ul{margin:0 0 0 18px;padding:0;font-size:13px;line-height:1.65;color:var(--text);}
+  .sync-bar{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 74px);z-index:900;max-width:520px;margin:0 auto;background:var(--warning-bg);color:var(--warning);border:1px solid currentColor;border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.45;font-weight:600;text-align:center;}
   .offline-banner{background:var(--warning-bg);color:var(--warning);padding:10px 16px;font-size:13px;line-height:1.5;display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
   .chat-tabs{display:flex;gap:6px;padding:0 12px 8px;overflow-x:auto;-webkit-overflow-scrolling:touch;}
   .chat-tab{border:1px solid var(--border);background:var(--surface);color:var(--text-muted);border-radius:999px;padding:6px 12px;font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer;font-family:inherit;}
@@ -2357,7 +2358,7 @@ function deviceRequestPending(emp, cls){
     return remoteGet('hrdb').then(function(res){
       if(res && res.value){ try{ mergeLiveData(JSON.parse(res.value)); }catch(e){} }
       applyPending();
-      return remoteSet('hrdb', JSON.stringify(DB));
+      return res && res.stamp ? supabaseSetIf('hrdb', JSON.stringify(DB), res.stamp) : remoteSet('hrdb', JSON.stringify(DB));
     }).then(function(){ return remoteGet('hrdb'); }).then(function(res){
       if(landed(res)) return true;
       if(n < 3) return attempt(n+1);
@@ -2810,13 +2811,177 @@ function apvDoBio(){
 /* Simpan absen lalu pastikan benar-benar sudah ada di server.
    Sebelum menimpa, data server digabung dulu (mergeLiveData) supaya absen rekan lain
    yang baru masuk tidak ikut terhapus oleh penyimpanan dari perangkat ini. */
+/* ---------------------------- CATATAN CADANGAN ABSEN (JURNAL) ----------------------------
+   Data utama ada di satu baris besar yang ditulis ulang oleh semua perangkat. Supaya absen TIDAK BISA
+   hilang karena tertimpa, setiap absen juga ditulis sebagai baris tersendiri (kv_store, key "att:...")
+   yang hanya pernah DITAMBAH, tidak pernah ditimpa. Urutannya: simpan di HP -> kirim baris cadangan ->
+   gabung ke data utama. Baru disebut "berhasil" setelah server benar-benar menerima baris cadangannya.
+   Bagian ATTJ-START..END juga dipakai scripts/run-schedules.mjs. */
+/*ATTJ-START*/
+function attjApply(db, e){
+  if(!db || !e || !e.ym || !e.emp || !e.day || !e.rec) return false;
+  var at = String(e.at||''), r = e.rec, k;
+  var del = (((db.attDeleted||{})[e.ym]||{})[e.emp]||{})[e.day];
+  if(del && String(del) >= at) return false;                       /* sengaja dihapus HR sesudahnya */
+  var cur = (((db.attendance||{})[e.ym]||{})[e.emp]||{})[e.day];
+  if(!cur || (!cur.checkIn && !cur.checkOut)){
+    db.attendance = db.attendance || {}; db.attendance[e.ym] = db.attendance[e.ym] || {}; db.attendance[e.ym][e.emp] = db.attendance[e.ym][e.emp] || {};
+    db.attendance[e.ym][e.emp][e.day] = JSON.parse(JSON.stringify(r));
+    return true;
+  }
+  if(e.type==='in' ? cur.checkIn : cur.checkOut) return false;     /* sudah ada (termasuk koreksi HR) */
+  if(e.type==='out' && cur.checkOut===null && String(cur.u||'') > at) return false;   /* jam pulang sengaja dikosongkan HR */
+  var own = e.type==='in' ? /^(checkIn|condition)/ : /^(checkOut|rekapCount)/;
+  for(k in r){ if(r[k]!=null && (own.test(k) || cur[k]===undefined)) cur[k] = r[k]; }
+  if(at > String(cur.u||'')) cur.u = at;
+  return true;
+}
+/* foto absen bernama photo_<id>_<YYYY-MM>_<tgl>_<in|out>_<waktu>.jpg: cukup untuk memulihkan catatan yang tidak sampai */
+function attjFromPhoto(name, urlBase){
+  var m = /^photo_(.+)_([0-9]{4}-[0-9]{2})_([0-9]{1,2})_(in|out)_([0-9]{12,14})[.]jpg$/.exec(String(name||''));
+  if(!m) return null;
+  var ms = +m[5], at = new Date(ms).toISOString(), hm = new Date(ms + 7*3600000).toISOString().slice(11,16), p = m[4]==='in' ? 'checkIn' : 'checkOut';
+  var rec = {source:'self', restored:true, u:at};
+  rec[p] = hm; rec[p+'At'] = at; rec[p+'HasPhoto'] = true; rec[p+'PhotoKey'] = m[0]; rec[p+'PhotoUrl'] = urlBase + m[0];
+  return {ym:m[2], emp:m[1], day:+m[3], type:m[4], at:at, ms:ms, rec:rec};
+}
+/*ATTJ-END*/
+var ATTJ_NOW = {}, ATTJ_MEM = null, ATTJ_BUSY = null, ATTJ_CUR = {}, ATTJ_HOURS = 36;
+function attjOn(){ return BACKEND==='supabase' && hasRemoteStorage(); }
+function attjBox(){ if(ATTJ_MEM) return ATTJ_MEM; try{ return JSON.parse(localStorage.getItem('abcAttOutbox')||'[]') || []; }catch(e){ return []; } }
+function attjBoxSave(list){
+  var v = JSON.stringify(list);
+  for(var i=0;i<2;i++){
+    try{ localStorage.setItem('abcAttOutbox', v); ATTJ_MEM = null; syncBarUpdate(); return true; }
+    catch(e){ try{ localStorage.removeItem('abcSelarasCache'); }catch(e2){} }   /* penyimpanan HP penuh: korbankan cache, bukan absen */
+  }
+  ATTJ_MEM = list; syncBarUpdate(); return false;
+}
+function attjBoxPut(e){ return attjBoxSave(attjBox().filter(function(x){ return x.key!==e.key; }).concat([e])); }
+function attjBoxDrop(key){ attjBoxSave(attjBox().filter(function(x){ return x.key!==key; })); }
+function attjMake(ym, emp, day, type, at, rec, photo, path){
+  return {key:'att:'+ym+':'+emp+':'+day+':'+type+':'+at.getTime(), ym:ym, emp:emp, day:+day, type:type, at:at.toISOString(), rec:JSON.parse(JSON.stringify(rec)), photo:photo||null, path:path||null};
+}
+function attjInsert(e){
+  var v = {ym:e.ym, emp:e.emp, day:e.day, type:e.type, at:e.at, rec:e.rec};
+  /* updated_at tidak dikirim: diisi jam server, jadi tidak terpengaruh jam HP yang salah */
+  return netTimeout(fetch(SUPABASE_URL+'/rest/v1/kv_store', {
+    method:'POST', headers: supabaseHeaders({'Content-Type':'application/json','Prefer':'resolution=ignore-duplicates,return=minimal'}),
+    body: JSON.stringify({key:e.key, value:JSON.stringify(v)})
+  }), 15000).then(function(res){ if(!res.ok) throw new Error('HTTP '+res.status); return true; });
+}
+function attjSend(e){
+  var up = !e.photo ? Promise.resolve() : netTimeout(uploadFileToSupabase(e.path, e.photo, 'image/jpeg'), 40000).then(function(url){
+    var p = e.type==='in' ? 'checkIn' : 'checkOut';
+    e.rec[p+'PhotoKey'] = e.path; e.rec[p+'PhotoUrl'] = url; e.photo = null;
+  }).catch(function(err){
+    if(!/HTTP/.test(String(err && err.message)) || (e.tries = (e.tries||0)+1) < 5) throw err;
+    e.photo = null; e.rec[(e.type==='in' ? 'checkIn' : 'checkOut')+'HasPhoto'] = false;   /* foto ditolak server terus: jam absen lebih penting */
+  });
+  return up.then(function(){ return attjInsert(e); });
+}
+/* kirim semua absen yang masih tertahan di HP */
+function attjFlush(){
+  if(!attjOn()) return Promise.resolve(0);
+  if(ATTJ_BUSY) return ATTJ_BUSY;
+  var list = attjBox().filter(function(x){ return !ATTJ_NOW[x.key]; }); if(!list.length) return Promise.resolve(0);
+  var n = 0, step = function(i){
+    if(i>=list.length) return Promise.resolve();
+    var e = list[i];
+    return attjSend(e).then(function(){
+      n++; attjBoxDrop(e.key);
+      if(DB && STATE.loaded){
+        attjApply(DB, e);
+        var r = (((DB.attendance||{})[e.ym]||{})[e.emp]||{})[e.day], p = e.type==='in' ? 'checkIn' : 'checkOut';
+        if(r && r[p+'At']===e.rec[p+'At'] && !r[p+'PhotoUrl'] && e.rec[p+'PhotoUrl']){ r[p+'PhotoUrl'] = e.rec[p+'PhotoUrl']; r[p+'PhotoKey'] = e.rec[p+'PhotoKey']; }
+      }
+      return step(i+1);
+    }, function(){ if(e.tries) attjBoxPut(e); });
+  };
+  ATTJ_BUSY = step(0).then(function(){
+    ATTJ_BUSY = null;
+    if(n && DB && STATE.loaded && !STATE.loadError && !STATE.offline) return saveDB(true).then(function(){ return n; });
+    return n;
+  }, function(){ ATTJ_BUSY = null; return n; });
+  return ATTJ_BUSY;
+}
+/* catat absen baru: 'server' = sudah diterima server, 'hp' = aman di HP & dikirim otomatis nanti, 'gagal' = tidak tersimpan di mana pun */
+function attjRecord(e){
+  if(!attjOn()) return Promise.resolve('lokal');
+  var kept = attjBoxPut(e);
+  if(e.photo && kept) return Promise.resolve('hp');   /* foto saja gagal naik: jangan buat staf menunggu, dikirim di latar */
+  ATTJ_NOW[e.key] = true;
+  var go = function(left){
+    return attjSend(e).then(function(){ delete ATTJ_NOW[e.key]; attjBoxDrop(e.key); return 'server'; }, function(){
+      if(left<=0){ delete ATTJ_NOW[e.key]; if(kept) attjBoxPut(e); return kept ? 'hp' : 'gagal'; }
+      return new Promise(function(r){ setTimeout(r, 900); }).then(function(){ return go(left-1); });
+    });
+  };
+  return go(e.photo ? 0 : 2);
+}
+/* ambil catatan cadangan terbaru: staf hanya miliknya, HR/HOD semua */
+function attjPull(){
+  if(!attjOn() || !SESSION.role) return Promise.resolve([]);
+  var who = SESSION.role==='staff' ? 'att:*:'+SESSION.empId+':*' : 'att:*';
+  if(ATTJ_CUR.who!==who) ATTJ_CUR = {who:who, since:new Date(Date.now() - ATTJ_HOURS*3600000).toISOString()};
+  var cur = ATTJ_CUR;
+  return netTimeout(fetch(SUPABASE_URL+'/rest/v1/kv_store?key=like.'+encodeURIComponent(who)+'&updated_at=gte.'+encodeURIComponent(cur.since)+'&select=key,value,updated_at&order=updated_at.asc&limit=1000', {method:'GET', headers:supabaseHeaders()}), 20000).then(function(res){
+    if(!res.ok) throw new Error('HTTP '+res.status); return res.json();
+  }).then(function(rows){
+    var out = [];
+    (rows||[]).forEach(function(x){
+      if(String(x.key||'').indexOf('att:')!==0) return;
+      try{ out.push(JSON.parse(x.value)); }catch(e){}
+      var t = Date.parse(x.updated_at) - 90000; if(t > Date.parse(cur.since)) cur.since = new Date(t).toISOString();
+    });
+    return out;
+  }).catch(function(){ return []; });
+}
+/* absen 2 hari terakhir yang ada di perangkat ini tapi tidak ada di data server (tertimpa versi lama) */
+function attLostInRemote(remote){
+  var now = new Date();
+  return [0,1].some(function(off){
+    var p = attDayParts(new Date(now.getFullYear(), now.getMonth(), now.getDate()-off, 12)), L = (DB.attendance||{})[p.ym] || {}, R = (remote.attendance||{})[p.ym] || {};
+    return Object.keys(L).some(function(emp){
+      if(SESSION.role!=='hr' && emp!==SESSION.empId) return false;
+      var l = L[emp] && L[emp][p.day], r = R[emp] && R[emp][p.day]; if(!l || !l.checkIn) return false;
+      var u = String(l.u||''), del = [remote, DB].some(function(d){ var t = (((d.attDeleted||{})[p.ym]||{})[emp]||{})[p.day]; return t && String(t) >= u; });
+      if(del) return false;
+      return !r || !r.checkIn || (l.checkOut && !r.checkOut && !(String(r.u||'') > u));
+    });
+  });
+}
+var ATT_HEAL_AT = 0;
+function attHealSoon(){
+  if(Date.now() - ATT_HEAL_AT < 15000) return;
+  ATT_HEAL_AT = Date.now();
+  setTimeout(function(){ saveDB(true); }, 200 + Math.random()*1500);
+}
+/* bilah kecil: ada absen / perubahan yang belum sampai ke server */
+function syncBarUpdate(){
+  try{
+    var box = attjOn() ? attjBox().filter(function(x){ return !ATTJ_NOW[x.key]; }) : [], el = document.getElementById('syncBar');
+    if(!box.length && !SAVE_DIRTY){ if(el) el.parentNode.removeChild(el); return; }
+    if(!el){ el = document.createElement('div'); el.id = 'syncBar'; el.className = 'sync-bar no-print'; el.setAttribute('role','status'); document.body.appendChild(el); }
+    el.textContent = box.length ? 'Absen '+(box[0].type==='in' ? 'masuk '+(box[0].rec.checkIn||'') : 'pulang '+(box[0].rec.checkOut||''))+' tersimpan di HP, menunggu sinyal untuk dikirim.' : 'Perubahan belum tersimpan ke server. Dicoba lagi otomatis.';
+  }catch(e){}
+}
+/* dijalankan berkala & saat sinyal kembali */
+function saveRetryDirty(){
+  return attjFlush().then(function(n){
+    if(n){ toast('Absen yang tertunda sudah terkirim ke server.'); if(STATE.loaded && liveSafeToRerender()) render(); }
+    if(SAVE_DIRTY && !SAVE_ACTIVE && DB && STATE.loaded && !STATE.offline && !STATE.loadError) return saveDB(true);
+  });
+}
+
 function attSaveVerified(ym, emp, day, type, tries){
   tries = tries || 0;
-  return storageGet('hrdb').then(function(res){
+  var readBack = attjOn() ? remoteGet : storageGet;   /* harus dari server, bukan salinan di HP sendiri */
+  return readBack('hrdb').then(function(res){
     if(res && res.value){ try{ mergeLiveData(JSON.parse(res.value)); }catch(e){} }
     return saveDB(true);
   }).then(function(){
-    return storageGet('hrdb');
+    return readBack('hrdb');
   }).then(function(res){
     var ok = false;
     try{
@@ -3407,6 +3572,13 @@ function supabaseHeaders(extra){
   return h;
 }
 
+/* permintaan yang menggantung (sinyal lemah) dianggap gagal supaya antrean simpan tidak macet */
+function netTimeout(p, ms){
+  return new Promise(function(res, rej){
+    var t = setTimeout(function(){ rej(new Error('timeout')); }, ms);
+    p.then(function(v){ clearTimeout(t); res(v); }, function(e){ clearTimeout(t); rej(e); });
+  });
+}
 function supabaseGet(key){
   var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&select=value,updated_at';
   return fetch(url, {method:'GET', headers: supabaseHeaders()}).then(function(res){
@@ -3897,26 +4069,29 @@ function loadDB(){
     return remoteGetRetry('hrdb', 3).then(function(res){
       STORAGE_MODE = BACKEND==='supabase' ? 'remote-supabase' : 'remote-appsscript';
       if(res && res.value){
-        try{ DB = JSON.parse(res.value); }
-        catch(e){ DB = seedData(); }
+        DB = JSON.parse(res.value);   /* rusak/terpotong -> dianggap gagal memuat, JANGAN diganti data awal */
         offlineCacheSave(res.value);
       } else {
         DB = seedData();
       }
       runDBMigrations(); syncResetBase();
+      /* membuka aplikasi tidak perlu menulis ulang data bila tidak ada yang berubah (mengurangi tabrakan & kuota) */
+      var needSave = !(res && res.value) || JSON.stringify(DB) !== res.value;
+      if(attjOn()) attjBox().forEach(function(e){ if(attjApply(DB, e)) needSave = true; });
+      setTimeout(saveRetryDirty, 50);
       var wasOffline = STATE.offline;
       STATE.offline = false;
       STATE.loaded = true;
       STATE.loadError = false;
       if(wasOffline){ toast('Terhubung kembali ke server.'); }
-      return saveDB(true);
+      return needSave ? saveDB(true) : undefined;
     }).catch(function(err){
       console.error('Gagal memuat data dari server -- TIDAK menyimpan apa pun supaya data asli di server tidak tertimpa.', err);
       STATE.loadErrorDetail = String((err && err.message) || err || '');
       var cache = offlineCacheGet();
       if(cache){
         /* buka dengan data terakhir di perangkat (hanya baca) dan terus coba sambung ulang */
-        try{ DB = JSON.parse(cache.value); runDBMigrations(); syncResetBase(); STATE.loaded = true; STATE.loadError = false; STATE.offline = true; STATE.offlineAt = cache.at; offlineRetryLoop(); return; }catch(e){}
+        try{ DB = JSON.parse(cache.value); runDBMigrations(); syncResetBase(); attjBox().forEach(function(e){ attjApply(DB, e); }); STATE.loaded = true; STATE.loadError = false; STATE.offline = true; STATE.offlineAt = cache.at; offlineRetryLoop(); return; }catch(e){}
       }
       STATE.loaded = false;
       STATE.loadError = true;
@@ -3958,24 +4133,43 @@ function saveDB(silent){
   /* Gabungkan data server terbaru SEBELUM menimpa seluruh blob, supaya penyimpanan dari
      perangkat ini tidak menghapus data milik orang lain (mis. absen yang baru masuk dari HP lain).
      Akar masalahnya: semua data ada di satu baris, jadi tulisan dari salinan lama bisa menimpa. */
-  var canMerge = hasRemoteStorage() && BACKEND==='supabase';
-  var attempt = function(left){
-    var stamp = '';
-    var pre = canMerge ? remoteGet('hrdb').then(function(res){
-        if(res && res.value){ mergeLiveData(JSON.parse(res.value)); stamp = res.stamp || ''; }
-      }).catch(function(){ stamp = ''; /* gagal menarik: tetap lanjut menulis, jangan blokir */ }) : Promise.resolve();
-    return pre.then(function(){
-      var v = JSON.stringify(DB);
-      if(!stamp || left <= 0) return storageSet('hrdb', v);
-      return supabaseSetIf('hrdb', v, stamp).then(function(saved){
-        if(saved){ STORAGE_MODE = 'remote-supabase'; return {key:'hrdb', value:v}; }
-        /* perangkat lain menyimpan di sela baca & tulis (sering terjadi di koneksi lambat): gabungkan lagi */
-        return new Promise(function(r){ setTimeout(r, 120 + Math.random()*380); }).then(function(){ return attempt(left-1); });
-      }, function(){ return storageSet('hrdb', v); });
-    });
-  };
-  return attempt(4).catch(function(){
-    if(!silent) toast('Gagal menyimpan data.');
+  if(!(hasRemoteStorage() && BACKEND==='supabase')){
+    return Promise.resolve().then(function(){ return storageSet('hrdb', JSON.stringify(DB)); }).catch(function(){ if(!silent) toast('Gagal menyimpan data.'); });
+  }
+  /* satu simpanan berjalan pada satu waktu; permintaan berikutnya digabung jadi satu putaran */
+  var p;
+  if(SAVE_ACTIVE){
+    if(!SAVE_QUEUED) SAVE_QUEUED = SAVE_ACTIVE.catch(function(){}).then(function(){ SAVE_QUEUED = null; try{ syncStampLocal(); }catch(e){} return saveRun(); });
+    p = SAVE_QUEUED;
+  } else p = saveRun();
+  return p.catch(function(err){
+    console.error('saveDB', err);
+    if(!silent) toast('Belum tersimpan ke server. Dicoba lagi otomatis, jangan tutup aplikasi dulu.');
+  });
+}
+var SAVE_ACTIVE = null, SAVE_QUEUED = null, SAVE_DIRTY = false;
+function saveRun(){
+  var mine = SAVE_ACTIVE = saveRemote(7, 2).then(function(){ if(SAVE_ACTIVE===mine) SAVE_ACTIVE = null; SAVE_DIRTY = false; syncBarUpdate(); return {key:'hrdb'}; },
+    function(err){ if(SAVE_ACTIVE===mine) SAVE_ACTIVE = null; SAVE_DIRTY = true; syncBarUpdate(); throw err; });
+  return mine;
+}
+/* ATURAN WAJIB: data utama hanya boleh ditulis setelah BERHASIL membaca & menggabungkan isi server terbaru.
+   Kalau membaca gagal, JANGAN menulis: salinan di HP ini bisa sudah lama dan akan menghapus absen orang lain. */
+function saveRemote(conflicts, errors){
+  return netTimeout(remoteGet('hrdb'), 45000).then(function(res){
+    if(res && res.value) mergeLiveData(JSON.parse(res.value));
+    var v = JSON.stringify(DB);
+    if(!res || !res.value || !res.stamp) return netTimeout(remoteSet('hrdb', v), 60000).then(function(){ return true; });
+    return netTimeout(supabaseSetIf('hrdb', v, res.stamp), 60000);
+  }).then(function(saved){
+    if(saved){ STORAGE_MODE = 'remote-supabase'; return true; }
+    /* perangkat lain menyimpan di sela baca & tulis: baca & gabungkan lagi */
+    if(conflicts<=0) throw new Error('bentrok');
+    return new Promise(function(r){ setTimeout(r, 120 + Math.random()*380); }).then(function(){ return saveRemote(conflicts-1, errors); });
+  }, function(err){
+    /* ditolak server / terlalu lama: jangan menahan layar, dicoba lagi berkala di latar (saveRetryDirty) */
+    if(errors<=0 || /HTTP 4|timeout|JSON/.test(String(err && err.message))) throw err;
+    return new Promise(function(r){ setTimeout(r, 700); }).then(function(){ return saveRemote(conflicts, errors-1); });
   });
 }
 
@@ -7070,7 +7264,7 @@ function importAttendanceSpreadsheet(file){
         var checkIn = excelValueToTime(row[2]);
         var checkOut = row.length>3 ? excelValueToTime(row[3]) : null;
         if(!checkIn){ skipped++; return; }
-        attWriteManual(ym, emp.id, dayInfo.d, checkIn, checkOut);
+        attWriteManual(ym, emp.id, dayInfo.d, checkIn, checkOut || undefined);
         imported++;
       });
       saveDB().then(function(){
@@ -10470,6 +10664,7 @@ function downloadKpiRecordPDF(empId, period){
    kondisi, dll. yang sudah ada TIDAK dihapus. Stempel edit (u) hanya dipasang bila benar-benar
    berubah, supaya koreksi HR menang atas salinan lama di HP staf (dan hari yang tidak diubah tidak
    ikut "menang" atas absen pulang staf yang baru masuk). Hapus = tombstone agar tidak bangkit lagi. */
+/* checkOut undefined = tidak diisi (impor): jam pulang yang sudah ada dipertahankan */
 function attWriteManual(ym, empId, day, checkIn, checkOut){
   DB.attendance[ym] = DB.attendance[ym] || {};
   DB.attendance[ym][empId] = DB.attendance[ym][empId] || {};
@@ -10484,6 +10679,7 @@ function attWriteManual(ym, empId, day, checkIn, checkOut){
     DB.attDeleted[ym][empId][day] = now;
     return true;
   }
+  if(checkOut===undefined) checkOut = cur ? cur.checkOut : null;
   if(cur && cur.checkIn===checkIn && (cur.checkOut||null)===(checkOut||null)) return false;
   var rec = cur || {};
   rec.checkIn = checkIn; rec.checkOut = checkOut || null; rec.u = now;
@@ -10501,7 +10697,12 @@ function readAttendanceFormIntoDB(empId, ym){
     if(!inEl) return;
     var day = inEl.getAttribute('data-day');
     var outEl = tr.querySelector('[data-role="att-out"]');
-    attWriteManual(ym, empId, day, inEl.value || null, (outEl && outEl.value) || null);
+    /* HANYA isian yang benar-benar diubah HR (defaultValue = nilai saat form ditampilkan). Form yang dibuka
+       sebelum staf absen masih kosong; dulu baris kosong itu ikut disimpan dan MENGHAPUS absen yang baru masuk. */
+    var inCh = inEl.value !== inEl.defaultValue, outCh = !!outEl && outEl.value !== outEl.defaultValue;
+    if(!inCh && !outCh) return;
+    var cur = DB.attendance[ym][empId][day] || {};
+    attWriteManual(ym, empId, day, inCh ? (inEl.value || null) : (cur.checkIn || null), outCh ? (outEl.value || null) : (cur.checkOut || null));
   });
 }
 
@@ -14901,6 +15102,12 @@ function assetScanHandle(raw){
 var APP_PUBLIC_URL = 'https://abcselaras.my.id/web/';
 var APK_DOWNLOAD_URL = 'https://github.com/choirulefendy-blip/selarasabc/releases/download/apk-terbaru/app-debug.apk';
 var APP_CHANGELOG = [
+  {date:'2026-12-27', items:[
+    'Absen tidak bisa hilang lagi: setiap absen punya catatan cadangan sendiri di server, dan otomatis dipulihkan bila hilang dari data utama',
+    'Sinyal putus saat absen: jam dan foto disimpan di HP lalu dikirim otomatis saat sinyal kembali',
+    'Form Absensi HR hanya menyimpan jam yang benar-benar diubah, tidak menghapus absen staf yang baru masuk',
+    'Notifikasi "belum absen" mengecek catatan cadangan, foto absen, dan izin/cuti dulu sebelum dikirim'
+  ]},
   {date:'2026-12-26', items:[
     'Shift melewati 00.00: absen, timer, status kerja, Tugas Harian, dan Rekap Kerja tetap di tanggal mulai shift; setelah absen pulang, shift yang selesai masih tampil dulu sebelum pindah ke shift berikutnya',
     'Datang lebih awal untuk shift mulai 00.00 (misalnya absen 23.45) dicatat di tanggal shift-nya',
@@ -15563,11 +15770,16 @@ function refreshLiveData(){
   if(LIVE_POLL_BUSY || !STATE.loaded || STATE.loadError || !SESSION.role) return Promise.resolve(false);
   LIVE_POLL_BUSY = true;
   var getter = hasRemoteStorage() ? remoteGet('hrdb') : fallbackGet('hrdb');
-  return getter.then(function(res){
+  return Promise.all([getter, attjPull()]).then(function(both){
+    var res = both[0];
     LIVE_POLL_BUSY = false;
     if(!res || !res.value || !SESSION.role) return false;
     var remote;
     try{ remote = JSON.parse(res.value); }catch(e){ return false; }
+    /* absen yang ada di catatan cadangan / perangkat ini tapi hilang dari data utama: pulihkan */
+    var heal = false;
+    both[1].forEach(function(e){ if(attjApply(remote, e) && (SESSION.role==='hr' || e.emp===SESSION.empId)) heal = true; });
+    if(attjOn() && (heal || attLostInRemote(remote))) attHealSoon();
     LIVE_STAMP_SEEN = LIVE_STAMP_PENDING;
     var before = {};
     myNotifications().forEach(function(n){ before[n.id] = true; });
@@ -15608,6 +15820,22 @@ function liveTick(force){
   }).catch(function(){ return false; });
 }
 
+/* versi web (iPhone & PC): tab yang dibiarkan terbuka berhari-hari memuat ulang sendiri saat ada versi baru,
+   supaya kode lama tidak terus berjalan. Tidak dilakukan saat sedang absen / mengisi form. */
+function webSelfUpdate(){
+  if(isNativeApp() || !/^https?:$/.test(location.protocol) || WEB_UPD.busy || Date.now() - WEB_UPD.at < 5*60*1000) return;
+  WEB_UPD.busy = true; WEB_UPD.at = Date.now();
+  fetch(location.pathname, {method:'HEAD', cache:'no-store'}).then(function(r){
+    WEB_UPD.busy = false;
+    var v = r && r.ok && r.headers && r.headers.get('last-modified'); if(!v) return;
+    if(!WEB_UPD.ver){ WEB_UPD.ver = v; return; }
+    if(v===WEB_UPD.ver || SAVE_ACTIVE || SAVE_DIRTY || !liveSafeToRerender()) return;
+    var last = 0; try{ last = +(sessionStorage.getItem('abcWebUpd')||0); sessionStorage.setItem('abcWebUpd', String(Date.now())); }catch(e){}
+    if(Date.now() - last > 60*60*1000) location.reload();
+  }).catch(function(){ WEB_UPD.busy = false; });
+}
+var WEB_UPD = {ver:'', at:0, busy:false};
+
 function startLiveSync(){
   if(window.__liveSyncStarted) return;
   window.__liveSyncStarted = true;
@@ -15628,6 +15856,10 @@ function startLiveSync(){
       render();
     }catch(e){}
   }, 60000);
+  setInterval(saveRetryDirty, 8000);
+  window.addEventListener('online', function(){ saveRetryDirty(); });
+  setInterval(webSelfUpdate, 10*60*1000);
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) webSelfUpdate(); });
   setTimeout(function(){ checkAppUpdate(true); }, 3000);
   setInterval(function(){ checkAppUpdate(false); }, 30*60*1000);
   document.addEventListener('visibilitychange', function(){ if(!document.hidden){ liveTick(true); chatPoll(); } });
@@ -19110,7 +19342,7 @@ document.addEventListener('click', function(e){
       var checkIn = (parts[1] && /^\d{1,2}:\d{2}$/.test(parts[1])) ? parts[1] : null;
       var checkOut = (parts[2] && /^\d{1,2}:\d{2}$/.test(parts[2])) ? parts[2] : null;
       if(checkIn){
-        attWriteManual(ym, empIdI, day, checkIn, checkOut);
+        attWriteManual(ym, empIdI, day, checkIn, checkOut || undefined);
         count++;
       }
     });
@@ -19912,7 +20144,12 @@ document.addEventListener('click', function(e){
     var draftCondition = CHECKIN_DRAFT.condition;
     var draftGeoMatch = draftLoc ? matchOfficeLocation(draftLoc) : null;
     toast('Mengunggah bukti absen...');
-    uploadAttachment(photoPath, draftPhoto, 'image/jpeg').then(function(result){
+    if(STATE.ckSending) return;
+    STATE.ckSending = true;
+    netTimeout(Promise.resolve().then(function(){ return uploadAttachment(photoPath, draftPhoto, 'image/jpeg'); }), 40000).catch(function(err){
+      if(!attjOn()) throw err;
+      return {key:photoPath, url:null, pending:true};   /* sinyal putus: foto ikut antre di HP */
+    }).then(function(result){
       DB.attendance[ymCk] = DB.attendance[ymCk] || {};
       DB.attendance[ymCk][empIdCk] = DB.attendance[ymCk][empIdCk] || {};
       var rec = DB.attendance[ymCk][empIdCk][dayCk] || {};
@@ -19939,15 +20176,21 @@ document.addEventListener('click', function(e){
       rec.u = nowCk.toISOString();   /* stempel edit: catatan terbaru menang saat sinkron antar-perangkat */
       DB.attendance[ymCk][empIdCk][dayCk] = rec;
       if(draftMock){ var meCkEmp = getEmployee(empIdCk); addNotification({type:'hr'}, (meCkEmp?meCkEmp.name:'Karyawan')+' absen '+(ckType==='in'?'masuk':'pulang')+' dengan indikasi Fake GPS: '+draftMock.reasons.join('; ')+'.', 'attendance'); logActivity('Indikasi Fake GPS pada absen '+(meCkEmp?meCkEmp.name:empIdCk)+'.'); }
-      return attSaveVerified(ymCk, empIdCk, dayCk, ckType).then(function(okSaved){
-        if(!okSaved) throw new Error('absen-belum-tersimpan');
-        raiseAttendanceAlerts(empIdCk, ymCk, dayCk, ckType, timeCk, draftLoc, draftGeoMatch);
-        resetCheckinDraft();
+      var ckDone = function(){ raiseAttendanceAlerts(empIdCk, ymCk, dayCk, ckType, timeCk, draftLoc, draftGeoMatch); resetCheckinDraft(); };
+      return attjRecord(attjMake(ymCk, empIdCk, dayCk, ckType, nowCk, rec, result.pending ? draftPhoto : null, photoPath)).then(function(where){
+        if(where==='server'){ ckDone(); attSaveVerified(ymCk, empIdCk, dayCk, ckType); return where; }   /* sudah pasti di server; data utama menyusul */
+        if(where==='hp'){ ckDone(); saveDB(true); return where; }
+        return attSaveVerified(ymCk, empIdCk, dayCk, ckType).then(function(okSaved){
+          if(!okSaved) throw new Error('absen-belum-tersimpan');
+          ckDone(); return 'server';
+        });
       });
-    }).then(function(){
-      toast((ckType==='in'?'Absen masuk':'Absen pulang')+' berhasil dikirim.');
+    }).then(function(where){
+      STATE.ckSending = false;
+      toast(where==='hp' ? 'Sinyal putus. Absen '+(ckType==='in'?'masuk':'pulang')+' '+timeCk+' disimpan di HP dan dikirim otomatis saat sinyal kembali.' : (ckType==='in'?'Absen masuk':'Absen pulang')+' berhasil dikirim.');
       render();
     }).catch(function(err){
+      STATE.ckSending = false;
       console.error('submit-checkin error', err);
       if(err && err.message==='absen-belum-tersimpan'){
         toast('Absen belum tersimpan ke server. Foto & lokasi masih ada, ketuk Kirim lagi.');
@@ -19973,9 +20216,10 @@ document.addEventListener('click', function(e){
         var geo = r.type==='in' ? rec2.checkInGeo : rec2.checkOutGeo;
         var vrf = r.type==='in' ? rec2.checkInVerify : rec2.checkOutVerify;
         var mk = r.type==='in' ? rec2.checkInMock : rec2.checkOutMock;
+        var rstHtml = rec2.restored ? '<div class="muted" style="font-size:12.5px;margin-top:6px;">Dipulihkan otomatis dari foto absen karena data awalnya tidak sampai ke server.</div>' : '';
         var vrfHtml = vrf ? '<div class="muted" style="font-size:12.5px;margin-top:6px;">Verifikasi: <b>'+escapeHtml(CKV_LABEL[vrf]||vrf)+'</b></div>' : '';
         vrfHtml += mk ? '<div class="geo-match-box geo-warn" style="margin-top:8px;"><div class="geo-match-title">&#9888; Indikasi Fake GPS</div><div class="geo-match-address">'+escapeHtml((mk.reasons||[]).join('; '))+'</div></div>' : '';
-        var geoHtml = vrfHtml + (geo ? '<div class="geo-match-box '+(geo.withinRange?'geo-ok':'geo-warn')+'" style="margin-top:8px;">'+
+        var geoHtml = rstHtml + vrfHtml + (geo ? '<div class="geo-match-box '+(geo.withinRange?'geo-ok':'geo-warn')+'" style="margin-top:8px;">'+
           '<div class="geo-match-title">'+(geo.withinRange ? '&#10003; Dalam jangkauan &mdash; '+escapeHtml(geo.name) : '&#9888; Di luar jangkauan &mdash; terdekat '+escapeHtml(geo.name)+' ('+geo.distance+' m)')+'</div>'+
           '<div class="geo-match-address">'+escapeHtml(geo.address)+'</div>'+
         '</div>' : '');
