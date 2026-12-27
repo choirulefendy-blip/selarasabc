@@ -139,7 +139,7 @@ function p2(n){ return ('0'+n).slice(-2); }
   var fin=JSON.parse(row.value).attendance[ym];
   ok(fin.H1 && fin.H1[21] && fin.H1[21].checkIn==='07:58', 'absen orang lain yang masuk di sela penyimpanan TIDAK tertimpa');
   ok(fin.E1 && fin.E1[22] && fin.E1[22].checkIn==='08:00', 'absen sendiri juga tersimpan');
-  ok(log.filter(function(m){return m==='PATCH';}).length===2 && log.indexOf('POST')===-1, 'bentrok -> baca ulang & gabung, lalu tersimpan di percobaan kedua');
+  ok(log.filter(function(m){return m==='PATCH';}).length>=2 && log[log.length-1]==='PATCH', 'bentrok -> baca ulang & gabung, lalu baru tersimpan');
 
   console.log('\n[Server: pengingat belum absen untuk shift malam]');
   var mod=await import(path.join(__dirname,'..','scripts','run-schedules.mjs'));

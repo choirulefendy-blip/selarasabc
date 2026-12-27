@@ -11,7 +11,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
   w.BACKEND='supabase';
   w.hasRemoteStorage=function(){ return true; };
   w.remoteGet=function(k){ return Promise.resolve(SERVER[k]!==undefined?{value:SERVER[k]}:null); };
-  w.storageSet=function(k,v){ SERVER[k]=v; return Promise.resolve({key:k,value:v}); };
+  w.remoteSet=w.storageSet=function(k,v){ SERVER[k]=v; return Promise.resolve({key:k,value:v}); };
   w.STATE.offline=false; w.STATE.loadError=false; w.STATE.loaded=true;
   w.SESSION={role:'staff',empId:'B'};
   var ym='2026-11', day='17';
