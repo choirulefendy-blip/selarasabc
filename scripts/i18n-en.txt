@@ -953,3 +953,30 @@ Lupa absen pulang shift kemarin dan mau mulai shift hari ini?|Forgot to clock ou
 Shift Kemarin Selesai|Yesterday's Shift Completed
 Shift Malam Berlangsung|Night Shift in Progress
 Absensi Shift Malam (berjalan)|Night Shift Attendance (in progress)
+Kuota PH|PH Quota
+Hari Libur & PH|Holidays & PH
+Libur PH|PH Day Off
+Sisa Kuota PH|Remaining PH Quota
+Ambil Libur PH|Take PH Day Off
+Tambah PH Manual|Add PH Manually
+Tutup Form|Close Form
+Riwayat Kuota PH|PH Quota History
+Hari Libur Nasional Berikutnya|Upcoming National Holidays
+Hari Libur Nasional|National Holidays
+Persetujuan PH Manual|Manual PH Approval
+Kuota PH Tim|Team PH Quota
+Rekap Kuota PH|PH Quota Summary
+Riwayat Keputusan PH|PH Decision History
+Riwayat PH Manual|Manual PH History
+Tanggal masuk kerja|Date worked
+Ajukan ke HOD|Submit to HOD
+Tambah Hari Libur|Add Holiday
+Nama hari libur|Holiday name
+Tambah tanggal|Add date
+Dapat PH|Earns PH
+Hari libur|Holiday
+Tanggal masuk|Date worked
+Didapat|Earned
+Cuti bersama|Collective leave
+Otomatis|Automatic
+Belum ada kuota PH.|No PH quota yet.

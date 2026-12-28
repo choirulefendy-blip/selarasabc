@@ -169,7 +169,7 @@ function has(db,e,f){ var r=((db.attendance[ym]||{})[e]||{})[day]; return !!(r&&
   reset();
   var slow={before:function(k){ return sleep(k==='PUT'?250:60); }}, P1=await phone({role:'staff',empId:'E1'},slow), P2=await phone({role:'staff',empId:'E2'},{}), P3=await phone({role:'staff',empId:'E3'},slow);
   absen(P1,'in'); absen(P2,'in'); absen(P3,'in');
-  await until(function(){ return said(P1,/berhasil/)&&said(P2,/berhasil/)&&said(P3,/berhasil/); },12000); await sleep(1500);
+  await until(function(){ return said(P1,/berhasil/)&&said(P2,/berhasil/)&&said(P3,/berhasil/); },12000); await until(function(){ return has(blob(),'E1')&&has(blob(),'E2')&&has(blob(),'E3'); },15000); await sleep(1500);   /* data utama menyusul di latar */
   ok(has(blob(),'E1')&&has(blob(),'E2')&&has(blob(),'E3'), 'ketiganya tersimpan, tidak saling menimpa');
   P1.close(); P2.close(); P3.close();
 
