@@ -54,7 +54,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
   D.overtimeRequests.push({id:'M1',empId:'S1',date:'2026-12-30',startTime:'08:00',endTime:'12:00',durationHours:4,status:'pending_hod',submittedAt:'2026-12-30T05:00:00Z'});
   at(30,'08:00'); await absen('S1','in'); at(30,'12:00'); await absen('S1','out'); ok(ot('S1','2026-12-30').length===1, 'sudah diajukan manual: tidak dibuat dobel');
   at(29,'08:00'); as('staff','S3','overtime-request'); await click('[data-action="cancel-overtime-request"][data-id="'+r3.id+'"]'); w.otAutoTick(); await sleep(100); ok(!ot('S3','2026-12-28').length, 'dibatalkan staf: tidak muncul lagi');
-  at(28,'18:00'); r.status='approved'; var stale=JSON.parse(JSON.stringify(D)); w.syncStampLocal(); r.updatedAt='2026-12-28T10:00:00.000Z';
+  at(28,'18:00'); r.status='approved'; var stale=JSON.parse(JSON.stringify(D)); w.syncStampLocal(); r.updatedAt=new Real(2026,11,28,17,0).toISOString();   /* disetujui setelah absen pulang, zona waktu apa pun */
   var remote=JSON.parse(JSON.stringify(w.DB)); w.DB.overtimeRequests=w.DB.overtimeRequests.filter(function(x){return x.id!==r.id;}); w.syncResetBase(); as('staff','S1','dashboard'); w.otAutoTick(); w.mergeLiveData(remote);
   var back=w.DB.overtimeRequests.filter(function(x){return x.id===r.id;}); ok(back.length===1 && back[0].status==='approved', 'HP kedua dengan data lama: tidak menimpa persetujuan yang sudah ada');
   D=w.DB; at(1,'08:00',0); await absen('S1','in'); at(1,'16:00',0); await absen('S1','out'); as('hod','H1','overtime-request'); ok(ot('S1','2027-01-01').length===1 && /Tahun Baru 2027 Masehi: sudah dapat \+1 PH/.test(app()), 'libur nasional + jadwal libur: lembur diajukan, HOD diberi tahu PH-nya sudah bertambah');
