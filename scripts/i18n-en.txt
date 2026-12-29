@@ -981,5 +981,7 @@ Cuti bersama|Collective leave
 Otomatis|Automatic
 Belum ada kuota PH.|No PH quota yet.
 Jadwalmu hari ini libur|You are scheduled off today
-Otomatis, jadwal libur|Automatic, scheduled off
-Lembur diajukan otomatis saat absen pulang|Overtime is submitted automatically at clock-out
+Ajukan sebagai lembur?|Submit as overtime?
+Bukan Lembur|Not Overtime
+Masuk di hari libur|Worked on a day off
+Lembur dikonfirmasi setelah absen pulang|Overtime is confirmed after clock-out
