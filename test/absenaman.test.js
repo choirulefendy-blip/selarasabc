@@ -22,12 +22,13 @@ function serve(url,o){
       var ks=Object.keys(ROWS).filter(function(k){
         if(key && key.indexOf('eq.')===0 && k!==key.slice(3)) return false;
         if(key && key.indexOf('like.')===0 && !new RegExp('^'+key.slice(5).replace(/[.+?^${}()|[\]\\]/g,'\\$&').replace(/\*/g,'.*')+'$').test(k)) return false;
+        if(upd && upd.indexOf('neq.')===0 && ROWS[k].updated_at===upd.slice(4)) return false;
         if(upd && upd.indexOf('gte.')===0 && Date.parse(ROWS[k].updated_at.slice(0,23)+'Z')<Date.parse(upd.slice(4))) return false;
         return true; });
       return resp(ks.map(function(k){ return {key:k,value:ROWS[k].value,updated_at:ROWS[k].updated_at}; }));
     }
     var d=JSON.parse(b);
-    if(m==='PATCH'){ var k2=key.slice(3); if(!ROWS[k2]||(upd&&upd!=='eq.'+ROWS[k2].updated_at)) return resp([]); ROWS[k2]={value:d.value,updated_at:stamp()}; return resp([{key:k2}]); }
+    if(m==='PATCH'){ var k2=key.slice(3); if(!ROWS[k2]||(upd&&upd!=='eq.'+ROWS[k2].updated_at)) return resp([]); ROWS[k2]={value:d.value,updated_at:stamp()}; return resp([{key:k2,updated_at:ROWS[k2].updated_at}]); }
     if(/ignore-duplicates/.test((o.headers||{}).Prefer||'') && ROWS[d.key]) return resp([]);
     ROWS[d.key]={value:d.value,updated_at:stamp()}; return resp([{key:d.key}],201);
   }

@@ -5,6 +5,9 @@ on:
       test_name:
         description: 'Nama karyawan untuk tes push (kosong = tidak kirim)'
         default: ''
+      egress:
+        description: 'Ukur egress saja (hanya angka): isi ya'
+        default: ''
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -13,6 +16,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: node scripts/diag-egress.mjs
+        if: ${{ inputs.egress == 'ya' }}
       - run: node scripts/diag.mjs
+        if: ${{ inputs.egress != 'ya' }}
         env:
           TEST_NAME: ${{ inputs.test_name }}
