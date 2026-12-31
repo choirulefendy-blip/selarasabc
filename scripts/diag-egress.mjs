@@ -18,7 +18,11 @@ const td = v.todos || [], tf = {}; td.forEach((t) => Object.keys(t || {}).forEac
 say(`tugas ${td.length}; byte per kolom ` + Object.entries(tf).sort((a, c) => c[1] - a[1]).slice(0, 10).map((x) => x.join(':')).join(' '));
 const now = Date.now(), pr = await fetch(URL + '/rest/v1/chat_presence?select=last_seen', { headers: h });
 if (pr.ok) { const p = (await pr.json()).map((x) => now - Date.parse(x.last_seen)); say(`aktif 2 menit: ${p.filter((x) => x < 12e4).length}, 1 jam: ${p.filter((x) => x < 36e5).length}, 24 jam: ${p.filter((x) => x < 864e5).length}`); }
-let last = row.updated_at, n = 0; const mins = +(process.env.MINUTES || 8), end = Date.now() + mins * 60000;
+const st = Object.entries(v.settings || {}).map(([k, x]) => [k, gz(JSON.stringify(x) || '')]).sort((a, c) => c[1] - a[1]).slice(0, 5); say('gzip pengaturan ' + st.map((x) => x.join(':')).join(' '));
+// pembacaan bersyarat yang dipakai aplikasi: versi sama -> [] ; versi lain -> data
+const cond = async (stamp) => { const c = await fetch(URL + '/rest/v1/kv_store?key=eq.hrdb&updated_at=neq.' + encodeURIComponent(stamp) + '&select=key,updated_at', { headers: h }); const t = await c.text(); return c.status + ' ' + t.length + ' byte'; };
+say('bersyarat versi sama: ' + await cond((await (await fetch(URL + '/rest/v1/kv_store?key=eq.hrdb&select=updated_at', { headers: h })).json())[0].updated_at) + '; versi lama: ' + await cond('2026-01-01T00:00:00.123456Z'));
+let last = row.updated_at, n = 0; const mins = +(process.env.MINUTES || 1), end = Date.now() + mins * 60000;
 while (Date.now() < end) {
   await new Promise((q) => setTimeout(q, 4000));
   const s = await (await fetch(URL + '/rest/v1/kv_store?key=eq.hrdb&select=updated_at', { headers: h })).json();

@@ -3216,8 +3216,9 @@ function attLostInRemote(remote){
     });
   });
 }
-var ATT_HEAL_AT = 0;
+var ATT_HEAL_AT = 0, ATT_HEAL_WANT = false;
 function attHealSoon(){
+  ATT_HEAL_WANT = true;   /* tetap diingat sampai ada simpanan yang berhasil */
   if(Date.now() - ATT_HEAL_AT < 15000) return;
   ATT_HEAL_AT = Date.now();
   setTimeout(function(){ saveDB(true); }, 200 + Math.random()*1500);
@@ -3241,7 +3242,13 @@ function saveRetryDirty(){
 
 function attSaveVerified(ym, emp, day, type, tries){
   tries = tries || 0;
-  var readBack = attjOn() ? remoteGet : storageGet;   /* harus dari server, bukan salinan di HP sendiri */
+  if(attjOn()) return saveDB(true).then(function(okSave){
+    /* saveDB hanya menghasilkan nilai bila server membalas bahwa barisnya tertulis: tidak perlu mengunduh ulang untuk mengecek */
+    var r = (((DB.attendance||{})[ym]||{})[emp]||{})[day];
+    if(okSave && r && (type==='in' ? r.checkIn : r.checkOut)) return true;
+    return tries < 2 ? attSaveVerified(ym, emp, day, type, tries+1) : false;
+  });
+  var readBack = storageGet;
   return readBack('hrdb').then(function(res){
     if(res && res.value){ try{ mergeLiveData(JSON.parse(res.value)); }catch(e){} }
     return saveDB(true);
@@ -3855,18 +3862,33 @@ function supabaseGet(key){
     return (rows && rows.length && rows[0].value!=null) ? {key:key, value:rows[0].value, stamp:rows[0].updated_at||''} : null;
   });
 }
+/* HEMAT KUOTA: kirim isi data HANYA bila versinya sudah bukan `stamp`; bila masih sama server menjawab [] (null) */
+function supabaseGetIfNew(key, stamp){
+  var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&updated_at=neq.'+encodeURIComponent(stamp)+'&select=value,updated_at';
+  return fetch(url, {method:'GET', headers: supabaseHeaders()}).then(function(res){
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    return res.json();
+  }).then(function(rows){ return (rows && rows.length && rows[0].value!=null) ? {key:key, value:rows[0].value, stamp:rows[0].updated_at||''} : null; });
+}
+/* penanda versi: waktu + 3 angka acak, supaya dua perangkat tidak mungkin memakai penanda yang sama */
+function supabaseNewStamp(){ return new Date().toISOString().replace('Z', String(1000+Math.floor(Math.random()*1000)).slice(1)+'Z'); }
+/* versi server yang isinya SUDAH tergabung di DB perangkat ini. Hanya berlaku untuk objek DB yang sama:
+   setelah impor / reset (DB diganti) otomatis dianggap belum tahu, jadi server dibaca penuh lagi. */
+var SYNC_STAMP = null, SYNC_STAMP_DB = null, SYNC_SEQ = 0;
+function syncStampSet(st){ SYNC_STAMP = st || null; SYNC_STAMP_DB = DB; SYNC_SEQ++; }
+function syncStampKnown(){ return (BACKEND==='supabase' && SYNC_STAMP && SYNC_STAMP_DB===DB) ? SYNC_STAMP : null; }
 /* Tulis HANYA bila baris di server masih sama dengan yang tadi dibaca (updated_at belum berubah).
-   Hasil false = ada perangkat lain yang menyimpan lebih dulu; pemanggil wajib baca & gabungkan ulang. */
+   Hasil: penanda versi yang baru; false = ada perangkat lain yang menyimpan lebih dulu, pemanggil wajib baca & gabungkan ulang. */
 function supabaseSetIf(key, value, stamp){
-  var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&updated_at=eq.'+encodeURIComponent(stamp)+'&select=key';
+  var url = SUPABASE_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&updated_at=eq.'+encodeURIComponent(stamp)+'&select=key,updated_at';
   return fetch(url, {
     method:'PATCH',
     headers: supabaseHeaders({'Content-Type':'application/json','Prefer':'return=representation'}),
-    body: JSON.stringify({value:value, updated_at:new Date().toISOString()})
+    body: JSON.stringify({value:value, updated_at:supabaseNewStamp()})
   }).then(function(res){
     if(!res.ok) throw new Error('HTTP '+res.status);
     return res.json();
-  }).then(function(rows){ return !!(rows && rows.length); });
+  }).then(function(rows){ return rows && rows.length ? (rows[0].updated_at || true) : false; });
 }
 function supabaseSet(key, value){
   var url = SUPABASE_URL+'/rest/v1/kv_store';
@@ -4308,20 +4330,34 @@ function runDBMigrations(){
    server TIDAK bisa dihubungi, aplikasi berhenti di layar "Coba Lagi"
    dan TIDAK menulis apa pun sampai berhasil membaca data yang sebenarnya. */
 function remoteGetRetry(key, tries){
-  return remoteGet(key).catch(function(err){
+  return remoteGetOrCache(key).catch(function(err){
     if(tries<=1) throw err;
     return new Promise(function(r){ setTimeout(r, 1500); }).then(function(){ return remoteGetRetry(key, tries-1); });
   });
 }
-function offlineCacheSave(raw){ try{ localStorage.setItem('abcSelarasCache', raw); localStorage.setItem('abcSelarasCacheAt', new Date().toISOString()); }catch(e){} }
-function offlineCacheGet(){ try{ var v = localStorage.getItem('abcSelarasCache'); return v ? {value:v, at:localStorage.getItem('abcSelarasCacheAt')||''} : null; }catch(e){ return null; } }
+/* penanda versi dihapus dulu & ditulis terakhir (+ panjang isi): salinan yang gagal tertulis tidak pernah dianggap terbaru */
+function offlineCacheSave(raw, stamp){ try{ localStorage.removeItem('abcSelarasCacheVer'); localStorage.setItem('abcSelarasCache', raw); localStorage.setItem('abcSelarasCacheAt', new Date().toISOString()); if(typeof stamp==='string' && stamp) localStorage.setItem('abcSelarasCacheVer', stamp+'|'+raw.length); }catch(e){} }
+function offlineCacheGet(){
+  try{
+    var v = localStorage.getItem('abcSelarasCache'); if(!v) return null;
+    var ver = String(localStorage.getItem('abcSelarasCacheVer')||'').split('|');
+    return {value:v, at:localStorage.getItem('abcSelarasCacheAt')||'', stamp:(ver[0] && +ver[1]===v.length) ? ver[0] : ''};
+  }catch(e){ return null; }
+}
+/* buka aplikasi: bila data server masih sama dengan salinan di perangkat, tidak perlu mengunduh ulang */
+function remoteGetOrCache(key){
+  var c = BACKEND==='supabase' ? offlineCacheGet() : null;
+  if(!c || !c.stamp) return remoteGet(key);
+  try{ JSON.parse(c.value); }catch(e){ return remoteGet(key); }
+  return supabaseGetIfNew(key, c.stamp).then(function(res){ return res || {key:key, value:c.value, stamp:c.stamp, cached:true}; });
+}
 function offlineRetryLoop(){
   if(window.__offlineRetry) return;
   var tick = function(){
     if(!(STATE.offline || STATE.loadError)){ clearInterval(window.__offlineRetry); window.__offlineRetry = null; return; }
     if(STATE.offlineRetrying) return;
     STATE.offlineRetrying = true;
-    remoteGet('hrdb').then(function(){ STATE.offlineRetrying = false; return loadDB().then(function(){ if(STATE.loaded && !STATE.loadError && !STATE.offline){ try{ restoreSessionFromStorage(); navRestoreView(); }catch(e){} } render(); }); })
+    (BACKEND==='supabase' ? supabaseStamp('hrdb') : remoteGet('hrdb')).then(function(){ STATE.offlineRetrying = false; return loadDB().then(function(){ if(STATE.loaded && !STATE.loadError && !STATE.offline){ try{ restoreSessionFromStorage(); navRestoreView(); }catch(e){} } render(); }); })
       .catch(function(){ STATE.offlineRetrying = false; });
   };
   window.__offlineRetry = setInterval(tick, 15000);
@@ -4339,7 +4375,8 @@ function loadDB(){
       STORAGE_MODE = BACKEND==='supabase' ? 'remote-supabase' : 'remote-appsscript';
       if(res && res.value){
         DB = JSON.parse(res.value);   /* rusak/terpotong -> dianggap gagal memuat, JANGAN diganti data awal */
-        offlineCacheSave(res.value);
+        if(!res.cached) offlineCacheSave(res.value, res.stamp);
+        syncStampSet(res.stamp); LIVE_FULL_AT = Date.now();
       } else {
         DB = seedData();
       }
@@ -4422,16 +4459,29 @@ function saveRun(){
     function(err){ if(SAVE_ACTIVE===mine) SAVE_ACTIVE = null; SAVE_DIRTY = true; syncBarUpdate(); throw err; });
   return mine;
 }
-/* ATURAN WAJIB: data utama hanya boleh ditulis setelah BERHASIL membaca & menggabungkan isi server terbaru.
-   Kalau membaca gagal, JANGAN menulis: salinan di HP ini bisa sudah lama dan akan menghapus absen orang lain. */
+/* ATURAN WAJIB: data utama hanya boleh ditulis setelah isi server terbaru BERHASIL tergabung di perangkat ini.
+   - Versi server sudah diketahui (SYNC_STAMP): langsung tulis dengan syarat server masih di versi itu, tanpa
+     mengunduh ulang. Kalau ternyata sudah ada yang lebih baru, server menolak dan kita baca & gabungkan dulu.
+   - Belum diketahui: baca & gabungkan dulu. Kalau membaca gagal, JANGAN menulis: salinan di HP ini bisa sudah
+     lama dan akan menghapus absen orang lain. */
 function saveRemote(conflicts, errors){
-  return netTimeout(remoteGet('hrdb'), 45000).then(function(res){
-    if(res && res.value) mergeLiveData(JSON.parse(res.value));
-    var v = JSON.stringify(DB);
-    if(!res || !res.value || !res.stamp) return netTimeout(remoteSet('hrdb', v), 60000).then(function(){ return true; });
-    return netTimeout(supabaseSetIf('hrdb', v, res.stamp), 60000);
+  var known = syncStampKnown(), v = null, seq = 0;
+  return (known ? Promise.resolve(null) : netTimeout(remoteGet('hrdb'), 45000)).then(function(res){
+    if(res && res.value){ mergeLiveData(JSON.parse(res.value)); syncStampSet(res.stamp); LIVE_FULL_AT = Date.now(); }
+    var at = known ? syncStampKnown() : (res && res.value && res.stamp);
+    if(known && !at) return false;   /* DB diganti di sela-sela: baca server dulu */
+    v = JSON.stringify(DB); seq = SYNC_SEQ;
+    if(!at) return netTimeout(remoteSet('hrdb', v), 60000).then(function(){ return true; });
+    return netTimeout(supabaseSetIf('hrdb', v, at), 60000);
   }).then(function(saved){
-    if(saved){ STORAGE_MODE = 'remote-supabase'; return true; }
+    if(saved){
+      STORAGE_MODE = 'remote-supabase'; ATT_HEAL_WANT = false;
+      if(typeof saved!=='string') syncStampSet(null);
+      else if(SYNC_SEQ===seq){ syncStampSet(saved); offlineCacheSave(v, saved); }
+      return true;
+    }
+    if(SYNC_SEQ===seq || !known) syncStampSet(null);
+    if(known) return saveRemote(conflicts, errors);   /* ada yang lebih baru di server: sekarang baca & gabungkan */
     /* perangkat lain menyimpan di sela baca & tulis: baca & gabungkan lagi */
     if(conflicts<=0) throw new Error('bentrok');
     return new Promise(function(r){ setTimeout(r, 120 + Math.random()*380); }).then(function(){ return saveRemote(conflicts-1, errors); });
@@ -15507,6 +15557,9 @@ function assetScanHandle(raw){
 var APP_PUBLIC_URL = 'https://abcselaras.my.id/web/';
 var APK_DOWNLOAD_URL = 'https://github.com/choirulefendy-blip/selarasabc/releases/download/apk-terbaru/app-debug.apk';
 var APP_CHANGELOG = [
+  {date:'2026-12-31', items:[
+    'Lebih hemat kuota internet: data hanya diunduh ulang kalau memang ada yang berubah'
+  ]},
   {date:'2026-12-29', items:[
     'Masuk di hari yang tertera Libur: setelah absen pulang, staf ditanya dulu sebelum diajukan sebagai lembur',
     'Lembur di hari libur paling banyak 4 jam per tanggal, berlaku di pengajuan dan persetujuan'
@@ -15785,8 +15838,10 @@ function renderPrivilegesPage(){
 }
 
 /* ---------------------------- SINKRONISASI LIVE ---------------------------- */
-var LIVE_POLL_BUSY = false, LIVE_HIDDEN_TICKS = 0;
-var LIVE_STAMP_SEEN = null, LIVE_STAMP_PENDING = null, LIVE_TICKS = 0;
+var LIVE_POLL_BUSY = false;
+/* LIVE_GAP: jarak minimal antar-unduhan data penuh saat orang lain terus menyimpan; perubahan pertama setelah
+   masa tenang tetap langsung diambil. Aplikasi Android di latar belakang cukup tiap 3 menit (notifikasi lewat push). */
+var LIVE_FULL_AT = 0, LIVE_CHECK_AT = 0, LIVE_JOURNAL_AT = 0, LIVE_EVERY = 10000, LIVE_GAP = 45000, LIVE_GAP_HIDDEN = 180000;
 
 function mergeById(localArr, remoteArr, stampOf){
   var map = {};
@@ -16185,29 +16240,37 @@ function updateBellBadge(){
 function refreshLiveData(){
   if(LIVE_POLL_BUSY || !STATE.loaded || STATE.loadError || !SESSION.role) return Promise.resolve(false);
   LIVE_POLL_BUSY = true;
-  var getter = hasRemoteStorage() ? remoteGet('hrdb') : fallbackGet('hrdb');
-  return Promise.all([getter, attjPull()]).then(function(both){
+  var known = hasRemoteStorage() ? syncStampKnown() : null, seq = SYNC_SEQ;
+  var getter = !hasRemoteStorage() ? fallbackGet('hrdb') : (known ? supabaseGetIfNew('hrdb', known) : remoteGet('hrdb'));
+  var journal = Date.now() - LIVE_JOURNAL_AT >= 28000;
+  /* catatan cadangan absen: berkala, dan SELALU saat data utama berubah (bisa saja absen tertimpa versi lama) */
+  return getter.then(function(res){
+    if(!journal && !res) return [res, []];
+    LIVE_JOURNAL_AT = Date.now();
+    return attjPull().then(function(rows){ return [res, rows]; });
+  }).then(function(both){
     var res = both[0];
     LIVE_POLL_BUSY = false;
+    if(known && !res && SESSION.role) return liveUnchanged(both[1], journal);
     if(!res || !res.value || !SESSION.role) return false;
+    LIVE_FULL_AT = Date.now();
     var remote;
     try{ remote = JSON.parse(res.value); }catch(e){ return false; }
     /* absen yang ada di catatan cadangan / perangkat ini tapi hilang dari data utama: pulihkan */
     var heal = false;
     both[1].forEach(function(e){ if(attjApply(remote, e) && (SESSION.role==='hr' || e.emp===SESSION.empId)) heal = true; });
     if(attjOn() && (heal || attLostInRemote(remote))) attHealSoon();
-    LIVE_STAMP_SEEN = LIVE_STAMP_PENDING;
     var before = {};
     myNotifications().forEach(function(n){ before[n.id] = true; });
     mergeLiveData(remote);
+    if(hasRemoteStorage() && SYNC_SEQ===seq){ syncStampSet(res.stamp); offlineCacheSave(res.value, res.stamp); }
     if(deviceCheckRevoked()) return true;
     widgetSync();
     if(SESSION.role==='hr' && runDueSchedules(Date.now())) saveDB(true);
     var fresh = myNotifications().filter(function(n){ return !before[n.id] && !n.read; });
     fresh.slice(0,3).forEach(function(n){ var nk = notifKind(n); systemNotify(nk.k==='hr' ? '📢 Pesan HR' : (nk.k==='sys' ? '⚠️ ABC Selaras' : 'ABC Selaras'), n.message); });
     if(fresh.length){ toast(fresh[0].message); }
-    var liveViews = ['dashboard','announcements','todo','my-activity','attendance','hod-attendance','banners','employees','device-approval'];
-    if(liveViews.indexOf(STATE.view)!==-1 && liveSafeToRerender()) render();
+    if(LIVE_VIEWS.indexOf(STATE.view)!==-1 && liveSafeToRerender()) render();
     else updateBellBadge();
     return true;
   }).catch(function(err){
@@ -16217,23 +16280,29 @@ function refreshLiveData(){
   });
 }
 
-/* Cek ringan (hanya updated_at) tiap ~5 detik; tarik data penuh hanya bila berubah.
-   Setiap 6 putaran (~30 dtk) tetap tarik penuh sebagai jaring pengaman. */
+/* data server masih versi yang sama: tidak ada yang diunduh. Yang tetap dikerjakan berkala: menerapkan catatan
+   cadangan absen, mengulang pemulihan absen yang belum berhasil disimpan, widget, dan jadwal kirim (HR). */
+var LIVE_VIEWS = ['dashboard','announcements','todo','my-activity','attendance','hod-attendance','banners','employees','device-approval'];
+function liveUnchanged(entries, periodic){
+  var changed = false, heal = false;
+  (entries||[]).forEach(function(e){ if(attjApply(DB, e)){ changed = true; if(SESSION.role==='hr' || e.emp===SESSION.empId) heal = true; } });
+  if(heal || (periodic && ATT_HEAL_WANT)) attHealSoon();
+  if(periodic){ widgetSync(); if(SESSION.role==='hr' && runDueSchedules(Date.now())) saveDB(true); }
+  /* layar yang isinya bergantung waktu (status hadir, sisa jam) tetap disegarkan dari data yang ada */
+  if((changed || (periodic && LIVE_VIEWS.indexOf(STATE.view)!==-1)) && liveSafeToRerender()) render();
+  return changed;
+}
+/* Tiap ~10 detik bertanya "ada versi baru?" (jawabannya hanya beberapa byte). Isi data dikirim server hanya bila
+   memang berubah, dan paling cepat LIVE_GAP sekali. Membuka kembali aplikasi (force) bertanya saat itu juga. */
 function liveTick(force){
   if(!STATE.loaded || STATE.loadError || STATE.offline || !SESSION.role || LIVE_POLL_BUSY) return Promise.resolve(false);
-  if(document.hidden && !force){
-    if(!isNativeApp()) return Promise.resolve(false);
-    LIVE_HIDDEN_TICKS = (LIVE_HIDDEN_TICKS||0) + 1;
-    if(LIVE_HIDDEN_TICKS % 3) return Promise.resolve(false);
+  var now = Date.now();
+  if(!force){
+    if(document.hidden && (!isNativeApp() || now - LIVE_CHECK_AT < LIVE_GAP_HIDDEN)) return Promise.resolve(false);
+    if(hasRemoteStorage() && BACKEND==='supabase' && (SAVE_ACTIVE || now - LIVE_FULL_AT < LIVE_GAP)) return Promise.resolve(false);
   }
-  LIVE_TICKS++;
-  var full = force || LIVE_TICKS % 6 === 0 || !(hasRemoteStorage() && BACKEND==='supabase');
-  if(full){ LIVE_STAMP_PENDING = null; return refreshLiveData(); }
-  return supabaseStamp('hrdb').then(function(st){
-    if(st && st === LIVE_STAMP_SEEN) return false;
-    LIVE_STAMP_PENDING = st;
-    return refreshLiveData();
-  }).catch(function(){ return false; });
+  LIVE_CHECK_AT = now;
+  return refreshLiveData();
 }
 
 /* versi web (iPhone & PC): tab yang dibiarkan terbuka berhari-hari memuat ulang sendiri saat ada versi baru,
@@ -16255,7 +16324,7 @@ var WEB_UPD = {ver:'', at:0, busy:false};
 function startLiveSync(){
   if(window.__liveSyncStarted) return;
   window.__liveSyncStarted = true;
-  setInterval(function(){ liveTick(false); }, 5000);
+  setInterval(function(){ liveTick(false); }, LIVE_EVERY);
   setInterval(tickWorkTimers, 1000);
   setInterval(function(){ var c = document.querySelectorAll('[data-live-clock]'); if(!c.length) return; var n = new Date(), t = pad2(n.getHours())+':'+pad2(n.getMinutes()); for(var i=0;i<c.length;i++){ if(c[i].textContent!==t) c[i].textContent = t; } }, 5000);
   setInterval(function(){ try{ workReminderSync(); shiftReminderSync(); }catch(e){} }, 60000);
@@ -17340,14 +17409,15 @@ function chatPoll(){
   if(!STATE.loaded || STATE.loadError || !SESSION.role) return Promise.resolve(false);
   if(!chatEnsureIdentity()) return Promise.resolve(false);
   if(CHAT.busy || chatBlocked()) return Promise.resolve(false);
-  CHAT.busy = true;
+  if(document.hidden && CHAT.loaded && Date.now()-(CHAT.lastPoll||0) < 30000) return Promise.resolve(false);
+  CHAT.busy = true; CHAT.lastPoll = Date.now();
   var me = CHAT.me;
   var wasLoaded = CHAT.loaded;
   if(Date.now()-CHAT.lastPresencePush > 45000) chatPresencePush();
   var side = [];
   if(Date.now()-CHAT.lastPresencePull > (STATE.view==='chat' ? 20000 : 60000)) side.push(chatPresencePull());
-  /* tarik status "dibaca" tiap ~10 dtk di semua layar supaya badge belum-dibaca sinkron antar perangkat */
-  if(Date.now()-CHAT.lastReadsPull > 10000){ CHAT.lastReadsPull = Date.now(); side.push(chatReadsPull()); }
+  /* tarik status "dibaca": ~10 dtk di halaman chat, ~45 dtk di layar lain (badge belum-dibaca antar perangkat) */
+  if(Date.now()-CHAT.lastReadsPull > (STATE.view==='chat' ? 10000 : 45000)){ CHAT.lastReadsPull = Date.now(); side.push(chatReadsPull()); }
   return chatFetch(me, CHAT.lastId).then(function(rows){
     CHAT.busy = false;
     if(CHAT.me!==me) return false;
